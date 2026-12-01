@@ -19,6 +19,7 @@ port 443"）；开了之后直连通常即可用，但**经代理时 git 的 TLS
 
 from __future__ import annotations
 
+import os
 import pathlib
 import socket
 import subprocess
@@ -39,8 +40,25 @@ def tcp_ok(host: str, port: int, timeout: float = 4.0) -> bool:
         return False
 
 
+PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")
+
+
+def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """去掉继承来的代理环境变量。
+
+    2026-11-18 踩到：宿主 shell 里预置了 HTTP(S)_PROXY（指向一个会返回
+    "CONNECT tunnel failed, response 502" 的中间代理），git 会优先用环境变量里的代理，
+    于是「直连」其实也在走代理，脚本却以为在直连。两条通道必须由脚本自己决定。
+    """
+    env = {key: value for key, value in os.environ.items() if key not in PROXY_ENV_KEYS}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def push(branch: str, use_proxy: bool) -> tuple[int, str]:
     cmd = ["git", "push", "origin", branch]
+    env = _clean_env()
     if use_proxy:
         cmd = [
             "git",
@@ -50,6 +68,7 @@ def push(branch: str, use_proxy: bool) -> tuple[int, str]:
             "-c", "http.sslBackend=schannel",
             "push", "origin", branch,
         ]
+        env = _clean_env({"HTTP_PROXY": PROXY_URL, "HTTPS_PROXY": PROXY_URL})
     result = subprocess.run(
         cmd,
         cwd=str(ROOT),
@@ -57,6 +76,7 @@ def push(branch: str, use_proxy: bool) -> tuple[int, str]:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=env,
     )
     return result.returncode, ((result.stdout or "") + (result.stderr or "")).strip()
 
