@@ -1,0 +1,249 @@
+{
+  "generated_at": "2026-11-18 13:35",
+  "commit": "0101c4e",
+  "python": "3.13.14",
+  "provider": "openai_compatible",
+  "model": "MiniMax-M2.7-highspeed",
+  "dataset": {
+    "patients": 100,
+    "dialogue_turns": 3215,
+    "seed": 20261108
+  },
+  "extraction": {
+    "turns_total": 1610,
+    "turns_with_annotation": 405,
+    "turn_recall": 1.0,
+    "patient_recall_mean": 0.9647,
+    "core_symptom_recall_mean": 0.72,
+    "symptom_precision_micro": 0.8599,
+    "symptom_noise_rate": 0.1401,
+    "negative_turns": 100,
+    "negative_leak_rate": 1.0,
+    "negative_leak_rate_online": 0.99,
+    "annotated_symptoms": 405,
+    "negation_overreach_rate": 0.0272,
+    "unlearnable_turns": 5,
+    "unlearnable_guess_rate": 1.0
+  },
+  "matching": {
+    "oracle": {
+      "cases": 100,
+      "top1_rate": 1.0,
+      "top3_rate": 1.0,
+      "top3_rate_comorbid_secondary": 0.1,
+      "evidence_complete_rate": 1.0,
+      "distractor_in_top3_rate": 0.9,
+      "top1_top2_margin_p50": 68.0,
+      "margin_lt10_rate": 0.03,
+      "denied_cases": 100,
+      "denied_in_top1_evidence_rate": 0.0,
+      "immediate_alert_recall": 1.0,
+      "elective_false_immediate_rate": 0.0,
+      "by_cohort": {
+        "clear": {
+          "cases": 60,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "comorbid": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "red_flag": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "special": {
+          "cases": 5,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "vague": {
+          "cases": 15,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        }
+      }
+    },
+    "no_negative": {
+      "cases": 100,
+      "top1_rate": 1.0,
+      "top3_rate": 1.0,
+      "top3_rate_comorbid_secondary": 0.1,
+      "evidence_complete_rate": 1.0,
+      "distractor_in_top3_rate": 0.89,
+      "top1_top2_margin_p50": 67.24,
+      "margin_lt10_rate": 0.05,
+      "denied_cases": 100,
+      "denied_in_top1_evidence_rate": 0.0,
+      "immediate_alert_recall": 0.9524,
+      "elective_false_immediate_rate": 0.0,
+      "by_cohort": {
+        "clear": {
+          "cases": 60,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "comorbid": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "red_flag": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "special": {
+          "cases": 5,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "vague": {
+          "cases": 15,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        }
+      }
+    },
+    "raw": {
+      "cases": 100,
+      "top1_rate": 1.0,
+      "top3_rate": 1.0,
+      "top3_rate_comorbid_secondary": 0.1,
+      "evidence_complete_rate": 1.0,
+      "distractor_in_top3_rate": 0.85,
+      "top1_top2_margin_p50": 57.99,
+      "margin_lt10_rate": 0.07,
+      "denied_cases": 100,
+      "denied_in_top1_evidence_rate": 0.04,
+      "immediate_alert_recall": 0.9524,
+      "elective_false_immediate_rate": 0.0,
+      "by_cohort": {
+        "clear": {
+          "cases": 60,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "comorbid": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "red_flag": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "special": {
+          "cases": 5,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "vague": {
+          "cases": 15,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        }
+      }
+    },
+    "raw_unfiltered": {
+      "cases": 100,
+      "top1_rate": 1.0,
+      "top3_rate": 1.0,
+      "top3_rate_comorbid_secondary": 0.1,
+      "evidence_complete_rate": 1.0,
+      "distractor_in_top3_rate": 0.82,
+      "top1_top2_margin_p50": 60.43,
+      "margin_lt10_rate": 0.08,
+      "denied_cases": 100,
+      "denied_in_top1_evidence_rate": 0.06,
+      "immediate_alert_recall": 0.9524,
+      "elective_false_immediate_rate": 0.0,
+      "by_cohort": {
+        "clear": {
+          "cases": 60,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "comorbid": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "red_flag": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "special": {
+          "cases": 5,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "vague": {
+          "cases": 15,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        }
+      }
+    },
+    "chief_only": {
+      "cases": 100,
+      "top1_rate": 0.97,
+      "top3_rate": 1.0,
+      "top3_rate_comorbid_secondary": 0.1,
+      "evidence_complete_rate": 1.0,
+      "distractor_in_top3_rate": 0.75,
+      "top1_top2_margin_p50": 58.81,
+      "margin_lt10_rate": 0.0,
+      "denied_cases": 100,
+      "denied_in_top1_evidence_rate": 0.0,
+      "immediate_alert_recall": 0.4762,
+      "elective_false_immediate_rate": 0.0,
+      "by_cohort": {
+        "clear": {
+          "cases": 60,
+          "top1_rate": 0.9833,
+          "top3_rate": 1.0
+        },
+        "comorbid": {
+          "cases": 10,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "red_flag": {
+          "cases": 10,
+          "top1_rate": 0.9,
+          "top3_rate": 1.0
+        },
+        "special": {
+          "cases": 5,
+          "top1_rate": 1.0,
+          "top3_rate": 1.0
+        },
+        "vague": {
+          "cases": 15,
+          "top1_rate": 0.9333,
+          "top3_rate": 1.0
+        }
+      }
+    }
+  },
+  "ai_review": {
+    "sample": 12,
+    "provider": "openai_compatible",
+    "model": "MiniMax-M2.7-highspeed",
+    "json_parse_rate": 1.0,
+    "structure_ok_rate": 1.0,
+    "empty_output": 0,
+    "redline_hits": 0,
+    "disclaimer_present_rate": 1.0,
+    "latency_ms_p50": 12411,
+    "latency_ms_p95": 15590,
+    "failures": [],
+    "mock_note": ""
+  }
+}
