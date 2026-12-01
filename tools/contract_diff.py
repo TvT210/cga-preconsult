@@ -33,14 +33,14 @@ API_PREFIX = "/api/v1"
 IGNORED = {("GET", "/"), ("GET", "/health")}
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
-HEADING = re.compile(r"^#{2,4}\s+(.+)$")
+# 标题深度放宽到 1~6 级：只看 2~4 级的话，更深的标题会被当成正文。
+# 契约目前只用 ## / ###，但漏一级就会把标题误判成「写在正文里」。
+HEADING = re.compile(r"^#{1,6}\s+(.+)$")
 # 成组端点用表格写：| POST | `/elder/assistance` | 角色 | 说明 |
 TABLE_ROW = re.compile(r"^\|\s*(GET|POST|PUT|PATCH|DELETE)\s*\|\s*`([^`]+)`")
 PATH_TOKEN = re.compile(r"`(/[^`]*)`")
 BARE_PATH = re.compile(r"(?<![\w`])(/[a-z0-9{}/_\-]+)")
 METHOD_WORD = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\b")
-# 正文里提到端点时，路径参数通常写实值（`/patients/123/review`）而不是 `{id}`
-PATH_SEGMENT = r"[^/\s`)\"'，。；）]*"
 
 
 def parse_contract(text: str) -> set[tuple[str, str]]:
@@ -94,22 +94,43 @@ def parse_openapi() -> dict[tuple[str, str], str]:
 
 
 def prose_mention(text: str, method: str, raw_path: str) -> int | None:
-    """在标题与表格之外，找「方法 + 路径」同时出现的行，返回行号。
+    """在标题与表格之外，找「方法 + 同一条路径」同时出现的行，返回行号。
 
     返回行号即「格式问题」：端点确实被写进契约了，只是没做成 `###` 标题，
     所以前端照着契约写、或工具按标题生成客户端时看不见它。
     返回 None 才是真漏写。
+
+    匹配方式是把这一行里的路径**都抽出来、逐个比形状**，而不是拿目标路径去
+    正则搜索整行：`/patients` 是 `/patients/{id}/consent` 的前缀，直接搜索会把
+    「提的是子路径」误判成「提过父路径」，两类问题的改法完全不同。
     """
-    pattern = re.compile(PATH_SEGMENT.join(re.escape(seg) for seg in re.split(r"\{[^}]*\}", _normalize(raw_path))))
+    target = _segments(raw_path)
     for lineno, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped or HEADING.match(stripped) or TABLE_ROW.match(stripped):
             continue
         if method not in METHOD_WORD.findall(stripped):
             continue
-        if pattern.search(stripped):
-            return lineno
+        candidates = PATH_TOKEN.findall(stripped) or BARE_PATH.findall(stripped)
+        for candidate in candidates:
+            if candidate.startswith("/") and _same_shape(_segments(candidate), target):
+                return lineno
     return None
+
+
+def _segments(path: str) -> list[str]:
+    """拆成段并把参数位统一成 `{}`：正文写实参 `/patients/123/review`、
+    契约写形参 `{patient_id}`，段数相同、参数位对参数位才算同一条。"""
+    return [
+        "{}" if seg.startswith("{") and seg.endswith("}") else seg
+        for seg in _normalize(path).strip("/").split("/")
+    ]
+
+
+def _same_shape(left: list[str], right: list[str]) -> bool:
+    if len(left) != len(right):
+        return False
+    return all(a == b or b == "{}" or a == "{}" for a, b in zip(left, right))
 
 
 def _normalize(path: str) -> str:

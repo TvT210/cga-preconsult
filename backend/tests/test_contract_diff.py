@@ -61,6 +61,22 @@ def test_方法不符时不认定提及():
     assert contract_diff.prose_mention(text, "POST", "/api/v1/assessments/dispatch") is None
 
 
+def test_子路径不被当成父路径提过():
+    """正文只提了 `/patients/123/consent`，不能算作提过 `/patients`。
+
+    这里是逐段比形状而不是搜子串：`/patients` 是它前一截，直接搜索会命中，
+    于是把「真漏写」错报成「格式问题」——两类问题的改法完全不同。
+    """
+    text = "依次调用 POST `/patients/123/consent` 与 POST `/patients/123/review`。"
+    assert contract_diff.prose_mention(text, "POST", "/api/v1/patients") is None
+
+
+def test_更深的标题不算正文提及():
+    """##### 也是标题，不能被当成正文（只认 2~4 级时就会漏这一档）。"""
+    text = "##### POST `/assessments/dispatch` ✅"
+    assert contract_diff.prose_mention(text, "POST", "/api/v1/assessments/dispatch") is None
+
+
 def test_现有契约与实现零差异():
     """回归：分类规则不能把已对齐的端点误判成漏写。"""
     text = CONTRACT.read_text(encoding="utf-8")
