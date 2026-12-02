@@ -27,17 +27,18 @@ from app.core.deps import ensure_patient_access, get_current_user
 from app.db.base import get_db
 from app.db.models import AssessmentAnswer, AssessmentScore, AssessmentSession, Patient, User
 from app.services import audit
+from app.services.collection_quality import (
+    FAST_AVERAGE_SECONDS,
+    FAST_ITEM_SECONDS,
+    option_label,
+    pace,
+)
 from app.services.scales_store import get_scale
 
 router = new_router()
 
 # 证据包格式版本：字段增删时递增，避免导入方按旧结构解析出错。
 EVIDENCE_SCHEMA = "cga.evidence/v1"
-
-# 单题作答快于该秒数、或整卷平均每题快于该秒数时给出「作答过快」提示。
-# 只做提示不做判废：老人手速、陪同者代点都可能造成秒答，结论仍交给人工判断。
-FAST_ITEM_SECONDS = 1.0
-FAST_AVERAGE_SECONDS = 3.0
 
 STATUS_LABEL = {"answered": "已作答", "skipped": "已跳过", "unanswered": "未作答"}
 SOURCE_LABEL = {"self": "本人", "proxy": "家属代答", "staff": "工作人员"}
@@ -78,14 +79,6 @@ def _rule_index(scale: dict) -> tuple[str, dict[str, float]]:
         if code:
             maxes[str(code)] = float(item.get("max_score") or 0)
     return rule_type, maxes
-
-
-def _option_label(options: list[dict], value: str) -> str:
-    """把存下来的原始值翻回选项文本；匹配不到时原样返回，不猜。"""
-    for option in options:
-        if str(option.get("value", "")) == str(value):
-            return str(option.get("label", ""))
-    return ""
 
 
 def _max_of(options: list[dict], value: str) -> float:
@@ -135,7 +128,7 @@ def _item_rows(db: Session, session: AssessmentSession, scale: dict) -> list[dic
                 "text": meta.get("text", ""),
                 "plain_text": meta.get("plain_text", ""),
                 "raw_value": record.value if record is not None else "",
-                "value_label": _option_label(options, record.value) if record is not None else "",
+                "value_label": option_label(options, record.value) if record is not None else "",
                 "measured": record.measured if record is not None else None,
                 "score": record.score if record is not None else None,
                 "max_score": maxes.get(code, _max_of(options, "")),
@@ -153,24 +146,13 @@ def _item_rows(db: Session, session: AssessmentSession, scale: dict) -> list[dic
 
 
 def _pace(items: list[dict]) -> dict:
-    """作答节奏：整卷平均每题秒数与「秒答」题数。
-
-    用相邻作答时间差算单题耗时，而不是「总时长 ÷ 题数」——后者在断点续填
-    （隔天再答）时会算出几万秒，完全没有参考价值。
-    """
-    stamps = sorted(
-        item["_answered_at"] for item in items if item["status"] == "answered" and item["_answered_at"]
-    )
-    if len(stamps) < 2:
-        return {"average_seconds": None, "fast_items": 0, "span_seconds": None}
-
-    gaps = [(later - earlier).total_seconds() for earlier, later in zip(stamps, stamps[1:])]
-    span = (stamps[-1] - stamps[0]).total_seconds()
-    return {
-        "average_seconds": round(span / len(gaps), 1),
-        "fast_items": sum(1 for gap in gaps if gap < FAST_ITEM_SECONDS),
-        "span_seconds": round(span, 1),
-    }
+    """作答节奏。算法与阈值统一在 `services.collection_quality`，本模块只负责取时间戳。"""
+    stamps = [
+        item["_answered_at"]
+        for item in items
+        if item["status"] == "answered" and item["_answered_at"]
+    ]
+    return pace(stamps)
 
 
 def _integrity(
@@ -223,11 +205,13 @@ def _integrity(
     if score is not None and score.needs_manual_review:
         warnings.append("判读结果已标记为「需人工复核」，请勿直接采信")
 
-    pace = _pace(items)
-    if pace["fast_items"] >= 3:
-        warnings.append(f"有 {pace['fast_items']} 题作答间隔不足 {FAST_ITEM_SECONDS:g} 秒，建议核实是否本人作答")
-    if pace["average_seconds"] is not None and pace["average_seconds"] < FAST_AVERAGE_SECONDS:
-        warnings.append(f"整卷平均每题 {pace['average_seconds']} 秒，作答速度明显偏快")
+    rhythm = _pace(items)
+    if rhythm["fast_items"] >= 3:
+        warnings.append(
+            f"有 {rhythm['fast_items']} 题作答间隔不足 {FAST_ITEM_SECONDS:g} 秒，建议核实是否本人作答"
+        )
+    if rhythm["average_seconds"] is not None and rhythm["average_seconds"] < FAST_AVERAGE_SECONDS:
+        warnings.append(f"整卷平均每题 {rhythm['average_seconds']} 秒，作答速度明显偏快")
 
     completeness = round(len(answered) / len(items), 4) if items else 0.0
 
@@ -245,7 +229,7 @@ def _integrity(
         "expected_total": expected,
         "recorded_total": float(score.total) if score is not None else None,
         "rule_consistent": consistent,
-        "pace": pace,
+        "pace": rhythm,
         "warnings": warnings,
         # 「证据可用」= 算术对得上 + 没有缺口。跳过与未作答都算缺口：缺一题的总分
         # 与满分卷不可比，不能因为「加总没错」就判定证据完整。

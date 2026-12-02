@@ -16,6 +16,7 @@ from app.core.deps import ROLE_ELDER, ensure_patient_access, get_current_user, r
 from app.db.base import get_db
 from app.db.models import AssessmentAnswer, AssessmentScore, AssessmentSession, Patient, User
 from app.services import audit
+from app.services.answers import answer_records
 from app.services.branch_dispatch import (
     STATUS_SKIPPED,
     dispatch_branches,
@@ -106,20 +107,8 @@ def _next_question(scale: dict, answers: dict[str, AnswerRecord]) -> str:
 
 
 def _answer_records(db: Session, session_id: int) -> dict[str, AnswerRecord]:
-    records: dict[str, AnswerRecord] = {}
-    for row in db.query(AssessmentAnswer).filter(AssessmentAnswer.session_id == session_id).all():
-        records[row.question_code] = AnswerRecord(
-            value=row.value,
-            score=row.score,
-            measured=row.measured,
-            skipped=row.skipped,
-            skip_reason=row.skip_reason,
-            proxy_flag=row.proxy_flag,
-            answered_by=row.answered_by,
-            # 旧数据的 answer_source 为空：有 proxy_flag 视为代答，否则视为本人
-            answer_source=(row.answer_source or "") or (RESPONDER_PROXY if row.proxy_flag else RESPONDER_SELF),
-        )
-    return records
+    """逐题作答映射。实现在 `services.answers`，采集质量校验共用同一套口径。"""
+    return answer_records(db, session_id)
 
 
 def _session_payload(db: Session, session: AssessmentSession, include_questions: bool = True) -> dict:

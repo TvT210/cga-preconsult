@@ -26,6 +26,7 @@ from app.api import (
     knowledge,
     matching,
     patients,
+    quality,
     realtime,
     reports,
     reviews,
@@ -117,6 +118,7 @@ for module in (
     admin,
     system_info,
     realtime,
+    quality,
 ):
     app.include_router(module.router, prefix=settings.api_prefix)
 
