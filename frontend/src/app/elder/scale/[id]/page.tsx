@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { api, downloadAssessmentEvidence } from "@/lib/api";
+import { api, downloadAssessmentEvidence, fetchAssessmentQuality } from "@/lib/api";
 import { useCurrentUser } from "@/lib/useCurrentUser";
 import { assessmentStatusLabel } from "@/lib/format";
 import { applicableQuestions, buildFacts } from "@/lib/conditions";
@@ -17,10 +17,17 @@ import {
   sessionResponder,
   type AnswerSource,
 } from "@/lib/responder";
+import {
+  flagTone,
+  qualityCardTone,
+  qualityMetricsLine,
+  shouldShowQuality,
+} from "@/lib/qualityView";
 import type {
   AnswerValue,
   AssessmentAnswer,
   AssessmentFinishResult,
+  AssessmentQuality,
   AssessmentSession,
   DispatchedBranch,
   Paged,
@@ -151,6 +158,8 @@ export default function ElderScalePage() {
   // 一步一屏：跳过/暂停/代答设置默认收起，减少同屏元素
   const [moreOpen, setMoreOpen] = useState(false);
   const [savingEvidence, setSavingEvidence] = useState(false);
+  // 采集质量画像：出分后单独拉取，失败按「无提示」处理，不影响出分展示
+  const [quality, setQuality] = useState<AssessmentQuality | null>(null);
 
   // patient_id 保持后端原样（整数主键）：请求体按原类型发送
   const patientId = user?.patient_id ?? null;
@@ -489,6 +498,8 @@ export default function ElderScalePage() {
         `/assessments/${session.id}/finish`,
       );
       setResult(finishResult);
+      // 出分之后再查质量：两个请求互不依赖，质量查不到也不该让结果页空着
+      setQuality(await fetchAssessmentQuality(session.id));
     } catch {
       /* 错误提示已由 api 层统一处理 */
     } finally {
@@ -651,6 +662,7 @@ export default function ElderScalePage() {
           scale={scale}
           answers={answers}
           questions={visibleQuestions}
+          quality={quality}
         />
         <div className="flex flex-wrap gap-3">
           <Link href="/elder">
@@ -942,12 +954,15 @@ function ResultPanel({
   scale,
   answers,
   questions,
+  quality,
 }: {
   score?: ScaleScore;
   result: AssessmentFinishResult;
   scale: ScaleDetail | null;
   answers: Record<string, AnswerEntry>;
   questions: ScaleQuestion[];
+  /** 采集质量画像，可能为 null（接口失败或还没返回） */
+  quality?: AssessmentQuality | null;
 }) {
   // 逐题回溯只列本次路径上实际问过的题：分流后不适用的题（未插管时的通气项、
   // 初筛全阴时的终筛项）没有作答也不是缺项，列出来只会让老人误以为漏填。
@@ -1001,6 +1016,8 @@ function ResultPanel({
           </p>
         ) : null}
       </section>
+
+      {shouldShowQuality(quality) && quality ? <QualityCard quality={quality} /> : null}
 
       {score?.flags && score.flags.length ? (
         <section className="card card-pad">
@@ -1090,5 +1107,35 @@ function ResultPanel({
         </ul>
       </section>
     </div>
+  );
+}
+
+/**
+ * 采集质量提示卡。
+ *
+ * 放在判读结果下方而不是上方：先给结论，再说明「这份问卷答得怎么样」。
+ * 措辞一律用「建议核实」「可以告诉工作人员」，不写成警告——老人看到红字会以为
+ * 自己得了病，而这一栏说的是问卷，不是病情。
+ */
+function QualityCard({ quality }: { quality: AssessmentQuality }) {
+  const metricsLine = qualityMetricsLine(quality);
+  return (
+    <section className={`card card-pad border-2 ${qualityCardTone(quality.level)}`}>
+      <h2 className="text-elder-xl font-semibold text-ink">这份问卷的填写情况</h2>
+      <p className="mt-1 text-elder text-ink-soft">{quality.summary}</p>
+      <ul className="mt-3 space-y-3">
+        {quality.flags.map((flag) => (
+          <li
+            key={flag.code}
+            className={`rounded-xl border px-4 py-3 text-elder ${flagTone(flag.severity)}`}
+          >
+            <p className="font-semibold">{flag.title}</p>
+            <p className="mt-1">{flag.detail}</p>
+            <p className="mt-1 text-ink-soft">{flag.advice}</p>
+          </li>
+        ))}
+      </ul>
+      {metricsLine ? <p className="mt-3 text-elder text-ink-soft">{metricsLine}</p> : null}
+    </section>
   );
 }

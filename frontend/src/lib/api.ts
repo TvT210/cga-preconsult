@@ -4,6 +4,7 @@ import { resolveApiBase } from "./apiBase";
 import type {
   AlertItem,
   AssessmentListItem,
+  AssessmentQuality,
   DialogueReply,
   DiseaseListResponse,
   KnowledgeGraph,
@@ -625,6 +626,24 @@ export async function downloadAssessmentEvidence(
     fileName,
     "作答记录下载失败，请稍后重试。",
   );
+}
+
+/**
+ * 拉取一次评估的采集质量画像。
+ *
+ * 只读接口：不改总分、不改状态。失败时按「没有提示」处理，
+ * 不能让质量提示的故障挡住结果页——结果本身已经出分了。
+ */
+export async function fetchAssessmentQuality(
+  sessionId: string | number,
+): Promise<AssessmentQuality | null> {
+  try {
+    return await api.get<AssessmentQuality>(`/assessments/${sessionId}/quality`, undefined, {
+      silent: true,
+    });
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------ */
