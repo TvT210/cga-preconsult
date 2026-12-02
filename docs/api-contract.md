@@ -423,11 +423,13 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 
 ### POST `/assessments/{session_id}/answers` ✅
 ```json
-{ "question_code": "B1-01", "value": "5", "measured": null, "proxy_flag": false, "answered_by": "王护士" }
+{ "question_code": "B1-01", "value": "5", "measured": null, "proxy_flag": false, "answered_by": "王护士",
+  "duration_ms": 12800 }
 ```
 - `single`：`value` = 选项 value；`multi`：`value` = 数组或逗号串；`number`：`value` 或 `measured` 传数字。
 - 同一 `question_code` 重复提交 = 覆盖。
 - `proxy_flag: true` 表示代答，后端会连同 `answered_by` 落库。
+- `duration_ms`（选填，A-11）：老人端测得的**单题停留时长**，毫秒。服务端收成 0~600000 的整数；非数字、负数一律当「没测到」（不报 4xx，计时字段不拦作答）；超过 10 分钟按 600000 截断。重复提交时**不带该字段则保留原值**。它只用于采集质量校验与证据留痕，不影响计分。
 
 响应：
 ```json
@@ -437,9 +439,9 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 
 ### POST `/assessments/{session_id}/skip` ✅
 ```json
-{ "question_code": "B1-07", "reason": "老人听不清" }
+{ "question_code": "B1-07", "reason": "老人听不清", "duration_ms": 3200 }
 ```
-记为缺项 → 判读时 `missing_items` 非空、结论标「待人工确认」。
+记为缺项 → 判读时 `missing_items` 非空、结论标「待人工确认」。`duration_ms` 选填，规则同 `answers`：秒跳与想了一会儿才放弃，在复核时是两种情形。
 
 ### POST `/assessments/{session_id}/finish` ✅
 ```json
@@ -528,13 +530,13 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 ### GET `/assessments/{session_id}/evidence` ✅ → 评估证据包
 把一次评估的作答与判读明细落成可直接留档的结构化数据。返回 `schema / exported_at / exported_by / patient / session / score / items / integrity` 六（八）块：
 
-- `items`：**按问卷顺序**逐题一行，含 `question_code / text / plain_text / section_title / raw_value / value_label / measured / score / max_score / status / skip_reason / answer_source / answered_by / answered_at`。未作答与已跳过的题**同样占行**（`status` 分别为 `unanswered` / `skipped`）——只导出已答题会让残缺评估看起来完整。
+- `items`：**按问卷顺序**逐题一行，含 `question_code / text / plain_text / section_title / raw_value / value_label / measured / score / max_score / status / skip_reason / answer_source / answered_by / answered_at / duration_ms / duration_seconds`。未作答与已跳过的题**同样占行**（`status` 分别为 `unanswered` / `skipped`）——只导出已答题会让残缺评估看起来完整。`duration_*` 在未测到时为 `null`（A-11），不能用 0 代替。
 - `integrity`：自洽校验。`rule_consistent` 按规则类型核算（`sum` 比逐题得分合计、`count_positive` 比阳性条数）；`warnings` 列出缺项、跳过、代答、作答过快、未完成等风险；`passed` 表示「算术对得上且无缺口」，跳过与未作答都会使其为 `false`。
 - `patient.id_card_masked` 只给脱敏值：证据包会被下载转发，不携带全量身份信息。
 - 权限同会话详情（老人仅限本人）。导出动作写审计日志（`action=export_evidence`）。
 
 ### GET `/assessments/{session_id}/evidence.csv` ✅ → 同上，逐题明细表格
-返回 `text/csv; charset=utf-8`，**带 UTF-8 BOM**（否则 Excel 打开中文乱码）。表头：序号、题目编码、所属维度、题目、口语化问法、实测值、作答文本、得分、满分、作答状态、跳过原因、作答来源、作答人、作答时间。
+返回 `text/csv; charset=utf-8`，**带 UTF-8 BOM**（否则 Excel 打开中文乱码）。表头：序号、题目编码、所属维度、题目、口语化问法、实测值、作答文本、得分、满分、作答状态、跳过原因、作答来源、作答人、作答时间、作答时长（秒）。
 
 - `Content-Disposition` 同时给 ASCII 兜底 `filename="evidence_{id}.csv"` 与 RFC 5987 的 `filename*=UTF-8''评估证据_...csv`。
 - 响应头 `X-Evidence-Items` 为明细行数，便于导入方先校验再落库。
@@ -555,9 +557,11 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
     "total": 10, "answered": 10, "skipped": 0, "unanswered": 0,
     "proxy_answered": 0, "proxy_ratio": 0.0,
     "average_seconds": 21.3, "span_seconds": 213.0, "fast_items": 0,
-    "longest_run": 6, "longest_run_label": "否"
+    "longest_run": 6, "longest_run_label": "否",
+    "average_source": "duration", "measured_items": 10, "excluded_gaps": 0, "pending": 0
   },
-  "thresholds": { "fast_item_seconds": 1.0, "fast_average_seconds": 3.0, "straight_run_limit": 5, "proxy_ratio_limit": 0.8 },
+  "thresholds": { "fast_item_seconds": 1.0, "fast_average_seconds": 3.0, "straight_run_limit": 5,
+                  "proxy_ratio_limit": 0.8, "max_gap_seconds": 900.0, "source": "default" },
   "session": { "id": 12, "patient_id": 3, "scale_code": "B.1", "scale_name": "…", "status": "finished", "responder": "self" },
   "score": { "total": 72, "level": "…", "needs_manual_review": false }
 }
@@ -566,7 +570,9 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 - `level`：`ok` 未见异常 / `attention` 建议留意 / `suspect` 建议先核实。**只提示不判废**：不改总分、不改判读等级、不阻止提交。
 - `flags[].code`：`too_fast`（整卷平均每题 < 3 秒，或秒答题占比 ≥ 30%）、`straight_lining`（连续 ≥ 5 题同一选项）、`missing_items`（缺项/跳过，占比 ≥ 20% 升为 `suspect`）、`proxy_heavy`（代答占比 ≥ 80%，只到 `low`——代答是合法情形）。
 - `metrics.total` 只统计**本次路径上适用**的题：分支不适用的题不算缺项（与证据包里「所有缺口都列出」的口径不同）。
-- `thresholds` 随结果返回，供前端与报告说明判定标准。
+- `metrics.average_source`：`duration` 逐题实测时长 / `timestamp` 时间戳兜底 / `none` 无从计算。两种口径可信度不同，报告引用时须注明。`measured_items` 为测到时长的题数；`excluded_gaps` 为时间戳兜底时剔除的长间隔数（> `max_gap_seconds`，视为中途离开）。
+- `metrics.pending`：会话仍在 `in_progress` 时，**未轮到的题**不计入缺项，只在此计数；已结束的会话恒为 0，未答的题照常算缺项（A-12）。
+- `thresholds` 随结果返回，供前端与报告说明判定标准。`source` 为 `default`（代码默认值）或 `config`（`CGA_QUALITY_*` 或 `config.yaml` 覆盖过）。校准方法见 `docs/review/2026-12-02-A12质量阈值校准.md`。
 - 本端点只读：不写库、不改会话状态与进度。
 
 ---

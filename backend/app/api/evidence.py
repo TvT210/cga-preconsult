@@ -23,15 +23,15 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.api import new_router
+from app.core.config import settings
 from app.core.deps import ensure_patient_access, get_current_user
 from app.db.base import get_db
 from app.db.models import AssessmentAnswer, AssessmentScore, AssessmentSession, Patient, User
 from app.services import audit
 from app.services.collection_quality import (
-    FAST_AVERAGE_SECONDS,
-    FAST_ITEM_SECONDS,
     option_label,
     pace,
+    thresholds_from_settings,
 )
 from app.services.scales_store import get_scale
 
@@ -137,6 +137,13 @@ def _item_rows(db: Session, session: AssessmentSession, scale: dict) -> list[dic
                 "answer_source": record.answer_source if record is not None else "",
                 "answered_by": record.answered_by if record is not None else "",
                 "answered_at": answered_at.isoformat() if answered_at else "",
+                # 单题停留时长（A-11）：毫秒原值 + 便于阅读的秒数，空表示未测到。
+                "duration_ms": record.duration_ms if record is not None else None,
+                "duration_seconds": (
+                    round(record.duration_ms / 1000.0, 1)
+                    if record is not None and record.duration_ms is not None
+                    else None
+                ),
                 # 下划线开头的是内部字段，序列化前统一剔除
                 "_answered_at": answered_at,
                 "_rule_type": rule_type,
@@ -146,13 +153,15 @@ def _item_rows(db: Session, session: AssessmentSession, scale: dict) -> list[dic
 
 
 def _pace(items: list[dict]) -> dict:
-    """作答节奏。算法与阈值统一在 `services.collection_quality`，本模块只负责取时间戳。"""
-    stamps = [
-        item["_answered_at"]
-        for item in items
-        if item["status"] == "answered" and item["_answered_at"]
-    ]
-    return pace(stamps)
+    """作答节奏。算法与阈值统一在 `services.collection_quality`，本模块只负责取数据。
+
+    优先用逐题实测时长（A-11）；没有实测时长的历史数据按时间戳兜底，口径与
+    质量校验接口完全一致，避免同一个「平均每题」在两处给出不同的数。
+    """
+    answered = [item for item in items if item["status"] == "answered"]
+    stamps = [item["_answered_at"] for item in answered if item["_answered_at"]]
+    durations = [item["duration_seconds"] for item in answered if item.get("duration_seconds") is not None]
+    return pace(stamps, durations, thresholds_from_settings(settings))
 
 
 def _integrity(
@@ -206,11 +215,13 @@ def _integrity(
         warnings.append("判读结果已标记为「需人工复核」，请勿直接采信")
 
     rhythm = _pace(items)
+    limits = thresholds_from_settings(settings)
     if rhythm["fast_items"] >= 3:
         warnings.append(
-            f"有 {rhythm['fast_items']} 题作答间隔不足 {FAST_ITEM_SECONDS:g} 秒，建议核实是否本人作答"
+            f"有 {rhythm['fast_items']} 题作答停留不足 {limits.fast_item_seconds:g} 秒，"
+            "建议核实是否本人作答"
         )
-    if rhythm["average_seconds"] is not None and rhythm["average_seconds"] < FAST_AVERAGE_SECONDS:
+    if rhythm["average_seconds"] is not None and rhythm["average_seconds"] < limits.fast_average_seconds:
         warnings.append(f"整卷平均每题 {rhythm['average_seconds']} 秒，作答速度明显偏快")
 
     completeness = round(len(answered) / len(items), 4) if items else 0.0
@@ -371,7 +382,7 @@ def assessment_evidence_csv(
     writer = csv.writer(buffer)
     writer.writerow(
         ["序号", "题目编码", "所属维度", "题目", "口语化问法", "实测值", "作答文本", "得分", "满分",
-         "作答状态", "跳过原因", "作答来源", "作答人", "作答时间"]
+         "作答状态", "跳过原因", "作答来源", "作答人", "作答时间", "作答时长（秒）"]
     )
     for item in items:
         writer.writerow(
@@ -391,6 +402,8 @@ def assessment_evidence_csv(
                 item["answered_by"],
                 # 截到秒：微秒在 Excel 里会把列撑宽，对留档毫无价值
                 item["answered_at"][:19].replace("T", " "),
+                # 未测到时留空，不写 0：0 会被读表的人当成「秒答」
+                "" if item["duration_seconds"] is None else item["duration_seconds"],
             ]
         )
 

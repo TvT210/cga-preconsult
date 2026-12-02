@@ -17,7 +17,14 @@ A 线负责采集与判读，判读的可信度取决于采集本身。量表总
 - 缺项与跳过：没答的题不会计分，结论的覆盖范围因此变窄；
 - 代答为主：结论建立在转述而非本人陈述上，复核时要打折看。
 
-阈值集中在本文件顶部，`evidence` 也引用同一套，避免两处各定一个「过快」。
+节奏怎么算（A-11 起）：优先用老人端逐题计时上报的 `duration_ms`；
+没有实测时长的历史数据退回相邻时间戳差值，并把「超过 15 分钟」的间隔
+排除在外——断点续填隔天接着答，那不是思考时长。
+
+阈值（A-12 起）：可以由 `CGA_QUALITY_*` 环境变量或 `config.yaml` 覆盖，
+`source` 字段说明本次用的是默认值还是配置值，避免看到提示的人
+以为标准是拍脑袋定的。
+
 """
 
 from __future__ import annotations
@@ -25,6 +32,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 
+# 默认阈值。改这里会改变全系统的判定口径，因此运行期请优先用配置覆盖。
 # 单题作答快于该秒数视为秒答；整卷平均每题快于该值视为整体过快。
 FAST_ITEM_SECONDS = 1.0
 FAST_AVERAGE_SECONDS = 3.0
@@ -33,12 +41,78 @@ FAST_AVERAGE_SECONDS = 3.0
 STRAIGHT_RUN_LIMIT = 5
 # 代答占比达到该值说明结论基本来自转述。
 PROXY_RATIO_LIMIT = 0.8
+# 时间戳兜底时，超过该值的间隔视为「中途离开了」，不计入平均。
+# 15 分钟：一道量表题认真想再久也到不了这个量级，超过了多半是接电话、吃饭、
+# 第二天接着填（A-5 断点续填）。不剔除的话，一次续填就能把平均值拉到几万秒，
+# 「答得比较快」永远不触发。
+MAX_GAP_SECONDS = 900.0
 
 ANSWERED = "answered"
 SKIPPED = "skipped"
 UNANSWERED = "unanswered"
 
+# 用实测时长还是时间戳兜底，至少要有这么多题测到，且覆盖到已答的一半，
+# 否则「平均每题」只代表一小撮题，不如退回时间戳口径。
+DURATION_MIN_ITEMS = 2
+DURATION_MIN_COVERAGE = 0.5
+
 LEVEL_LABEL = {"ok": "未见异常", "attention": "建议留意", "suspect": "建议先核实"}
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """一套判定阈值。
+
+    单独成一个对象而不是读模块常量，是为了让「按机构校准」成为可能：
+    接口从配置装配一套、单测自己造一套，两边都不用改源码。
+    """
+
+    fast_item_seconds: float = FAST_ITEM_SECONDS
+    fast_average_seconds: float = FAST_AVERAGE_SECONDS
+    straight_run_limit: int = STRAIGHT_RUN_LIMIT
+    proxy_ratio_limit: float = PROXY_RATIO_LIMIT
+    max_gap_seconds: float = MAX_GAP_SECONDS
+    # default / config，随结果回传，说明这套数字从哪来。
+    source: str = "default"
+
+    def as_dict(self) -> dict:
+        return {
+            "fast_item_seconds": self.fast_item_seconds,
+            "fast_average_seconds": self.fast_average_seconds,
+            "straight_run_limit": self.straight_run_limit,
+            "proxy_ratio_limit": self.proxy_ratio_limit,
+            "max_gap_seconds": self.max_gap_seconds,
+            "source": self.source,
+        }
+
+
+DEFAULT_THRESHOLDS = Thresholds()
+
+
+def thresholds_from_settings(cfg) -> Thresholds:
+    """从应用配置装配阈值。
+
+    `cfg` 只要求有同名属性，不 import `app.core.config`——服务层保持可单测，
+    也不会因为配置模块加载顺序闹出循环引用。
+    """
+    values = {
+        "fast_item_seconds": float(getattr(cfg, "quality_fast_item_seconds", FAST_ITEM_SECONDS)),
+        "fast_average_seconds": float(
+            getattr(cfg, "quality_fast_average_seconds", FAST_AVERAGE_SECONDS)
+        ),
+        "straight_run_limit": int(getattr(cfg, "quality_straight_run_limit", STRAIGHT_RUN_LIMIT)),
+        "proxy_ratio_limit": float(getattr(cfg, "quality_proxy_ratio_limit", PROXY_RATIO_LIMIT)),
+        "max_gap_seconds": float(getattr(cfg, "quality_max_gap_seconds", MAX_GAP_SECONDS)),
+    }
+    defaults = {
+        "fast_item_seconds": FAST_ITEM_SECONDS,
+        "fast_average_seconds": FAST_AVERAGE_SECONDS,
+        "straight_run_limit": STRAIGHT_RUN_LIMIT,
+        "proxy_ratio_limit": PROXY_RATIO_LIMIT,
+        "max_gap_seconds": MAX_GAP_SECONDS,
+    }
+    source = "default" if values == defaults else "config"
+    return Thresholds(**values, source=source)
 
 
 @dataclass(frozen=True)
@@ -59,6 +133,14 @@ class Sample:
     # 是否为「选一个」的题型：连点检查只对这类题有意义，
     # 填空题连着填一样的数字不算异常。
     selectable: bool = False
+    # 老人端计时上报的单题停留时长；历史数据没有，保持 None。
+    duration_ms: int | None = None
+
+    @property
+    def duration_seconds(self) -> float | None:
+        if self.duration_ms is None:
+            return None
+        return self.duration_ms / 1000.0
 
 
 def option_label(options: list[dict], value: str) -> str:
@@ -69,22 +151,69 @@ def option_label(options: list[dict], value: str) -> str:
     return ""
 
 
-def pace(stamps: list[dt.datetime]) -> dict:
+def pace(
+    stamps: list[dt.datetime],
+    durations: list[float] | None = None,
+    thresholds: Thresholds = DEFAULT_THRESHOLDS,
+) -> dict:
     """作答节奏：整卷平均每题秒数与「秒答」题数。
 
-    用相邻作答时间差算单题耗时，而不是「总时长 ÷ 题数」——后者在断点续填
-    （隔天再答）时会算出几万秒，完全没有参考价值。
+    两条口径，可信度不同：
+
+    1. `durations`（逐题实测停留秒数）够用时以它为准——改答案不会把这一题的
+       时长冲掉，断点续填也不会算出几万秒；
+    2. 不够用时退回相邻时间戳差值，但**剔除超过 `max_gap_seconds` 的间隔**，
+       并把它记进 `excluded_gaps`，让人看得出平均值不是拿满卷算的。
+
+    返回里的 `source` 说明这份平均数是哪一种口径算出来的。
     """
+    measured = [round(float(value), 3) for value in (durations or []) if value is not None]
     ordered = sorted(stamp for stamp in stamps if stamp is not None)
+    span = round((ordered[-1] - ordered[0]).total_seconds(), 1) if len(ordered) >= 2 else None
+
+    coverage = len(measured) / (len(ordered) or len(measured)) if (ordered or measured) else 0.0
+    if len(measured) >= DURATION_MIN_ITEMS and coverage >= DURATION_MIN_COVERAGE:
+        average = round(sum(measured) / len(measured), 1)
+        return {
+            "average_seconds": average,
+            "fast_items": sum(1 for value in measured if value < thresholds.fast_item_seconds),
+            # 有实测时长时，跨度用「累计作答时长」；它比墙上时钟更接近真实投入。
+            "span_seconds": round(sum(measured), 1),
+            "source": "duration",
+            "measured_items": len(measured),
+            "excluded_gaps": 0,
+        }
+
     if len(ordered) < 2:
-        return {"average_seconds": None, "fast_items": 0, "span_seconds": None}
+        return {
+            "average_seconds": None,
+            "fast_items": 0,
+            "span_seconds": span,
+            "source": "none",
+            "measured_items": len(measured),
+            "excluded_gaps": 0,
+        }
 
     gaps = [(later - earlier).total_seconds() for earlier, later in zip(ordered, ordered[1:])]
-    span = (ordered[-1] - ordered[0]).total_seconds()
+    kept = [gap for gap in gaps if gap <= thresholds.max_gap_seconds]
+    excluded = len(gaps) - len(kept)
+    if not kept:
+        return {
+            "average_seconds": None,
+            "fast_items": 0,
+            "span_seconds": span,
+            "source": "timestamp",
+            "measured_items": len(measured),
+            "excluded_gaps": excluded,
+        }
     return {
-        "average_seconds": round(span / len(gaps), 1),
-        "fast_items": sum(1 for gap in gaps if gap < FAST_ITEM_SECONDS),
-        "span_seconds": round(span, 1),
+        # 用相邻差值而不是「总时长 ÷ 题数」：后者在断点续填时会算出几万秒。
+        "average_seconds": round(sum(kept) / len(kept), 1),
+        "fast_items": sum(1 for gap in kept if gap < thresholds.fast_item_seconds),
+        "span_seconds": span,
+        "source": "timestamp",
+        "measured_items": len(measured),
+        "excluded_gaps": excluded,
     }
 
 
@@ -126,11 +255,18 @@ def _flag(code: str, severity: str, title: str, detail: str, advice: str) -> dic
     return {"code": code, "severity": severity, "title": title, "detail": detail, "advice": advice}
 
 
-def review(samples: list[Sample]) -> dict:
+def review(
+    samples: list[Sample],
+    thresholds: Thresholds = DEFAULT_THRESHOLDS,
+    count_pending_as_missing: bool = True,
+) -> dict:
     """算出一份问卷的采集质量画像。
 
     `level` 只有三档，且**不参与计分**：`ok` 无提示、`attention` 有线索可留意、
     `suspect` 建议医护先核实。三条都是给人看的话，不是机器判定。
+
+    `count_pending_as_missing=False` 用于还没答完的问卷：没轮到的题不是「漏填」，
+    算成缺项会让每一份填到一半的问卷都挂着一条「有题目没有填」。
     """
     total = len(samples)
     answered = [item for item in samples if item.status == ANSWERED]
@@ -139,11 +275,14 @@ def review(samples: list[Sample]) -> dict:
     proxy = [item for item in answered if item.source == "proxy"]
 
     stamps = [item.answered_at for item in answered if item.answered_at is not None]
-    rhythm = pace(stamps)
+    durations = [
+        item.duration_seconds for item in answered if item.duration_seconds is not None
+    ]
+    rhythm = pace(stamps, durations, thresholds)
     run_length, run_label = longest_same_run(samples)
 
     proxy_ratio = round(len(proxy) / len(answered), 3) if answered else 0.0
-    missing = len(skipped) + len(unanswered)
+    missing = len(skipped) + (len(unanswered) if count_pending_as_missing else 0)
     flags: list[dict] = []
     levels: list[str] = []
 
@@ -151,16 +290,18 @@ def review(samples: list[Sample]) -> dict:
     average = rhythm["average_seconds"]
     fast_items = rhythm["fast_items"]
     fast_ratio = fast_items / len(answered) if answered else 0.0
-    too_fast = (average is not None and average < FAST_AVERAGE_SECONDS) or (
+    too_fast = (average is not None and average < thresholds.fast_average_seconds) or (
         len(answered) >= 5 and fast_ratio >= 0.3
     )
     if too_fast:
-        severe = (average is not None and average < FAST_AVERAGE_SECONDS / 2) or fast_ratio >= 0.5
+        severe = (average is not None and average < thresholds.fast_average_seconds / 2) or (
+            fast_ratio >= 0.5
+        )
         bits: list[str] = []
         if average is not None:
             bits.append(f"整卷平均每题 {_num(average)} 秒")
         if fast_items:
-            bits.append(f"其中 {fast_items} 题间隔不足 {_num(FAST_ITEM_SECONDS)} 秒")
+            bits.append(f"其中 {fast_items} 题间隔不足 {_num(thresholds.fast_item_seconds)} 秒")
         flags.append(
             _flag(
                 "too_fast",
@@ -173,18 +314,18 @@ def review(samples: list[Sample]) -> dict:
         levels.append("high" if severe else "medium")
 
     # 2. 连续选同一个
-    if run_length >= STRAIGHT_RUN_LIMIT:
+    if run_length >= thresholds.straight_run_limit:
         flags.append(
             _flag(
                 "straight_lining",
-                "high" if run_length >= STRAIGHT_RUN_LIMIT * 2 else "medium",
+                "high" if run_length >= thresholds.straight_run_limit * 2 else "medium",
                 "连续几题选了同一个答案",
                 f"有连续 {run_length} 题都选了「{run_label}」。",
                 "一路点同一个选项时，真正有问题的题容易被带过去。如果有题是随手点的，"
                 "现在说一声还来得及。",
             )
         )
-        levels.append("high" if run_length >= STRAIGHT_RUN_LIMIT * 2 else "medium")
+        levels.append("high" if run_length >= thresholds.straight_run_limit * 2 else "medium")
 
     # 3. 缺项与跳过
     if missing:
@@ -204,14 +345,14 @@ def review(samples: list[Sample]) -> dict:
         levels.append("high" if rate >= 0.2 else "medium")
 
     # 4. 代答为主。代答本身合法，只提示「结论基于转述」，不降级为异常。
-    if len(answered) >= 3 and proxy_ratio >= PROXY_RATIO_LIMIT:
+    if len(answered) >= 3 and proxy_ratio >= thresholds.proxy_ratio_limit:
         flags.append(
             _flag(
                 "proxy_heavy",
                 "low",
                 "这份问卷主要由家属回答",
                 f"{len(proxy)} 题由家属代答，占已答部分的 {round(proxy_ratio * 100)}%。",
-                "家属转述和老人自己说会有出入，医生会把这一点考虑进去。",
+                "家属转述和老人自己说会有差别，医生会把这一点考虑进去。",
             )
         )
         levels.append("low")
@@ -243,13 +384,14 @@ def review(samples: list[Sample]) -> dict:
             "fast_items": fast_items,
             "longest_run": run_length,
             "longest_run_label": run_label,
+            # 平均数是「实测时长」还是「时间戳兜底」算出来的，一并给出：
+            # 两种口径的可信度不同，看数字的人有权知道。
+            "average_source": rhythm["source"],
+            "measured_items": rhythm["measured_items"],
+            "excluded_gaps": rhythm["excluded_gaps"],
+            "pending": 0 if count_pending_as_missing else len(unanswered),
         },
         # 阈值随结果一起返回，前端与报告可以直接说明「按什么标准算的」，
         # 免得看到提示的人以为是拍脑袋定的。
-        "thresholds": {
-            "fast_item_seconds": FAST_ITEM_SECONDS,
-            "fast_average_seconds": FAST_AVERAGE_SECONDS,
-            "straight_run_limit": STRAIGHT_RUN_LIMIT,
-            "proxy_ratio_limit": PROXY_RATIO_LIMIT,
-        },
+        "thresholds": thresholds.as_dict(),
     }

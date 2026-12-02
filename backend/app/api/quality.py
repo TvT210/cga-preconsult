@@ -7,6 +7,9 @@
 - 本接口是**单份问卷**的采集质量，A 线的采集侧，填卷的老人与复核者看。
 
 本接口只读：不写库、不改总分、不改状态，也不阻止任何流程。
+
+阈值的来源（A-12）：`CGA_QUALITY_*` 环境变量 > `config.yaml` > 代码默认值，
+结果里用 `thresholds.source` 说明用的是哪一档。
 """
 
 from __future__ import annotations
@@ -15,66 +18,15 @@ from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api import new_router
+from app.core.config import settings
 from app.core.deps import ensure_patient_access, get_current_user
 from app.db.base import get_db
 from app.db.models import AssessmentScore, AssessmentSession, User
-from app.services.answers import answer_records, answer_traces
-from app.services.collection_quality import (
-    ANSWERED,
-    SKIPPED,
-    UNANSWERED,
-    Sample,
-    option_label,
-    review,
-)
+from app.services.answers import quality_samples
+from app.services.collection_quality import review, thresholds_from_settings
 from app.services.scales_store import get_scale
-from app.services.scoring import question_applies
 
 router = new_router()
-
-
-def _samples(db: Session, session: AssessmentSession) -> list[Sample]:
-    """按问卷顺序把「本次路径上应该答的题」整理成质量校验的输入。
-
-    分支不适用的题直接剔除：B.15 未插管时的通气项、B.18 初筛全阴时的终筛项，
-    本来就不该答，算成缺项会让每份正常问卷都挂着「有题目没有填」。
-    这与证据包不同——证据包要如实列出所有缺口，质量校验只关心路径内的题。
-    """
-    scale = get_scale(db, session.scale_code) or {}
-    records = answer_records(db, session.id)
-    traces = answer_traces(db, session.id)
-
-    samples: list[Sample] = []
-    for section in scale.get("sections", []):
-        for question in section.get("questions", []):
-            code = str(question.get("code") or "")
-            if not code:
-                continue
-            if not question_applies(question, records):
-                continue
-
-            trace = traces.get(code)
-            if trace is None:
-                status = UNANSWERED
-            elif trace.skipped:
-                status = SKIPPED
-            else:
-                status = ANSWERED
-
-            options = question.get("options") or []
-            samples.append(
-                Sample(
-                    code=code,
-                    label=option_label(options, trace.value) if status == ANSWERED else "",
-                    status=status,
-                    answered_at=trace.answered_at if trace is not None else None,
-                    source=trace.answer_source if trace is not None else "self",
-                    # 连点检查只对「选一个」的题成立；多选题的 value 是逗号串，
-                    # 实测题（number）根本没有选项。
-                    selectable=question.get("input_type") == "single" and bool(options),
-                )
-            )
-    return samples
 
 
 @router.get("/assessments/{session_id}/quality")
@@ -88,7 +40,12 @@ def assessment_quality(
         raise HTTPException(status_code=404, detail="评估任务不存在")
     ensure_patient_access(user, session.patient_id)
 
-    result = review(_samples(db, session))
+    # 还没答完时，没轮到的题不是「漏填」：不计入缺项，只在 metrics.pending 里体现。
+    result = review(
+        quality_samples(db, session),
+        thresholds=thresholds_from_settings(settings),
+        count_pending_as_missing=session.status != "in_progress",
+    )
 
     score = db.query(AssessmentScore).filter(AssessmentScore.session_id == session.id).first()
     result["session"] = {
