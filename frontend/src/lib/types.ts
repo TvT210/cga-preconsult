@@ -1075,6 +1075,24 @@ export interface CollectionQualityMetrics {
   fast_items: number;
   longest_run: number;
   longest_run_label: string;
+  /** duration 逐题实测时长 / timestamp 时间戳兜底 / none 无从计算 */
+  average_source: "duration" | "timestamp" | "none";
+  /** 测到时长的题数：与 answered 不同，历史数据可能一题都没测到 */
+  measured_items: number;
+  /** 时间戳兜底时被剔掉的长间隔数（断点续填），实测口径恒为 0 */
+  excluded_gaps: number;
+  /** 尚未答到的题数，只在问卷没答完时非零 */
+  pending: number;
+}
+
+/** 判定阈值：数值会随结果回传，`source` 说明来自默认值还是配置 */
+export interface QualityThresholds {
+  fast_item_seconds: number;
+  fast_average_seconds: number;
+  straight_run_limit: number;
+  proxy_ratio_limit: number;
+  max_gap_seconds: number;
+  source: "default" | "config";
 }
 
 /** `GET /assessments/{id}/quality` 的返回 */
@@ -1085,7 +1103,7 @@ export interface AssessmentQuality {
   summary: string;
   flags: QualityFlag[];
   metrics: CollectionQualityMetrics;
-  thresholds?: Record<string, number>;
+  thresholds?: QualityThresholds;
   session?: {
     id: number;
     patient_id: number;

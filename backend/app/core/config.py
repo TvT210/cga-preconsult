@@ -70,6 +70,17 @@ class Settings(BaseSettings):
     elder_help_phone: str = ""
     elder_help_hours: str = ""
 
+    # 采集质量校验阈值（A-12）。
+    # 默认值与 `app/services/collection_quality.py` 的常量一一对应（有测试盯着），
+    # 各机构想按自己的施测习惯校准时，改 config.yaml 或设 CGA_QUALITY_* 即可，
+    # 不必改代码。判定结果里会带 `source` 说明用的是默认值还是配置值。
+    quality_fast_item_seconds: float = 1.0
+    quality_fast_average_seconds: float = 3.0
+    quality_straight_run_limit: int = 5
+    quality_proxy_ratio_limit: float = 0.8
+    # 时间戳兜底时，超过该秒数的间隔视为中途离开，不计入平均。
+    quality_max_gap_seconds: float = 900.0
+
     @property
     def data_path(self) -> Path:
         path = Path(self.data_dir) if self.data_dir else BASE_DIR / "data"

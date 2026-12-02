@@ -289,6 +289,50 @@ def test_csv_marks_unanswered_status():
     assert all(row[status_column] == "未作答" for row in rows[1:])
 
 
+def test_csv_carries_answer_duration():
+    """逐题时长要能导出：留档时「这题想了 40 秒」比时间戳有用（A-11）。"""
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    question = _questions(token, session_id)[0]
+    response = client.post(
+        f"/api/v1/assessments/{session_id}/answers",
+        headers=_headers(token),
+        json={
+            "question_code": question["code"],
+            "value": question["options"][0]["value"],
+            "duration_ms": 42000,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    response = client.get(f"/api/v1/assessments/{session_id}/evidence.csv", headers=_headers(token))
+    rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+    column = rows[0].index("作答时长（秒）")
+    answered = next(row for row in rows[1:] if row[rows[0].index("题目编码")] == question["code"])
+    assert answered[column] == "42.0"
+
+    payload = _evidence(token, session_id)
+    item = next(item for item in payload["items"] if item["question_code"] == question["code"])
+    assert item["duration_ms"] == 42000
+    assert item["duration_seconds"] == 42.0
+
+
+def test_csv_leaves_duration_blank_when_not_measured():
+    """没测到就留空，不写 0：0 会被读表的人当成秒答。"""
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    question = _questions(token, session_id)[0]
+    _answer(token, session_id, question["code"], question["options"][0]["value"])
+
+    response = client.get(f"/api/v1/assessments/{session_id}/evidence.csv", headers=_headers(token))
+    rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+    column = rows[0].index("作答时长（秒）")
+    answered = next(row for row in rows[1:] if row[rows[0].index("题目编码")] == question["code"])
+    assert answered[column] == ""
+
+
 # ---------------------------------------------------------------- 留痕
 
 
