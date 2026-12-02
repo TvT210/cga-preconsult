@@ -5,7 +5,9 @@
 2. 阈值：`evidence` 与质量校验共用同一套常量，不能各定一个「过快」；
 3. 接口：鉴权、404、字段结构、老人只能看自己的；
 4. 口径：分支不适用的题**不算缺项**（这是与证据包最大的差别）；
-5. 只读：查询不改进度、不改状态、不改总分。
+5. 只读：查询不改进度、不改状态、不改总分；
+6. 时长（A-11）：实测时长优先于时间戳、改答案不清旧值、坏值与超长值的收敛；
+7. 阈值注入（A-12）：配置来源可辨、自定义阈值能改变判定、未答完不算缺项。
 """
 
 from __future__ import annotations
@@ -22,10 +24,12 @@ from app.services.collection_quality import (
     FAST_AVERAGE_SECONDS,
     STRAIGHT_RUN_LIMIT,
     Sample,
+    Thresholds,
     UNANSWERED,
     longest_same_run,
     pace,
     review,
+    thresholds_from_settings,
 )
 
 client = TestClient(app)
@@ -266,11 +270,12 @@ def _questions(token: str, session_id: int) -> list[dict]:
     return response.json()["data"]["questions"]
 
 
-def _answer(token: str, session_id: int, code: str, value: str) -> None:
+def _answer(token: str, session_id: int, code: str, value: str, **extra) -> None:
+    body = {"question_code": code, "value": value, **extra}
     response = client.post(
         f"/api/v1/assessments/{session_id}/answers",
         headers=_headers(token),
-        json={"question_code": code, "value": value},
+        json=body,
     )
     assert response.status_code == 200, response.text
 
@@ -396,3 +401,183 @@ def test_patient_cannot_read_others_quality():
     elder = _token("elder", "elder12345")
     response = client.get(f"/api/v1/assessments/{session_id}/quality", headers=_headers(elder))
     assert response.status_code in (403, 404)
+
+
+# ---------------------------------------------------------------- 时长口径（A-11）
+
+
+def test_pace_prefers_measured_durations():
+    """有逐题实测时长就以它为准：时间戳只说明「什么时候交的」。"""
+    result = pace([_stamp(0), _stamp(1), _stamp(2)], [8.0, 12.0, 10.0])
+    assert result["source"] == "duration"
+    assert result["average_seconds"] == 10.0
+    assert result["measured_items"] == 3
+
+
+def test_pace_counts_fast_items_by_duration():
+    result = pace([_stamp(0), _stamp(30), _stamp(60)], [0.4, 12.0, 9.0])
+    assert result["source"] == "duration"
+    assert result["fast_items"] == 1
+
+
+def test_pace_falls_back_when_durations_are_too_few():
+    # 只测到一题，代表不了整卷：退回时间戳口径，并把口径写清楚
+    result = pace([_stamp(index * 20) for index in range(10)], [9.0])
+    assert result["source"] == "timestamp"
+    assert result["average_seconds"] == 20.0
+
+
+def test_pace_excludes_long_gaps_from_resume():
+    """断点续填的间隔不是思考时长：隔了一夜的 40000 秒必须剔除。"""
+    result = pace([_stamp(0), _stamp(20), _stamp(40000)])
+    assert result["average_seconds"] == 20.0
+    assert result["excluded_gaps"] == 1
+    assert result["span_seconds"] == 40000.0
+
+
+def test_pace_reports_none_when_nothing_measured():
+    result = pace([])
+    assert result["average_seconds"] is None
+    assert result["source"] == "none"
+
+
+def test_custom_thresholds_can_silence_default_verdict():
+    samples = [_sample(f"Q{i}", "是" if i % 2 else "否", i * 2) for i in range(6)]
+    relaxed = Thresholds(fast_item_seconds=0.1, fast_average_seconds=0.5)
+    assert "too_fast" not in [flag["code"] for flag in review(samples, relaxed)["flags"]]
+
+
+def test_thresholds_from_settings_marks_source():
+    class Cfg:
+        quality_fast_item_seconds = 1.0
+        quality_fast_average_seconds = 3.0
+        quality_straight_run_limit = 5
+        quality_proxy_ratio_limit = 0.8
+        quality_max_gap_seconds = 900.0
+
+    assert thresholds_from_settings(Cfg()).source == "default"
+    Cfg.quality_fast_average_seconds = 6.0
+    adjusted = thresholds_from_settings(Cfg())
+    assert adjusted.source == "config"
+    assert adjusted.fast_average_seconds == 6.0
+
+
+def test_config_defaults_match_service_constants():
+    """配置里的默认值和服务层常量必须一致，否则 `source` 会永远显示 config。"""
+    from app.core.config import Settings
+
+    cfg = Settings()
+    assert cfg.quality_fast_item_seconds == 1.0
+    assert cfg.quality_fast_average_seconds == FAST_AVERAGE_SECONDS
+    assert cfg.quality_straight_run_limit == STRAIGHT_RUN_LIMIT
+    assert thresholds_from_settings(cfg).source == "default"
+
+
+def test_duration_is_stored_and_used():
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    questions = _questions(token, session_id)
+    for question in questions:
+        _answer(token, session_id, question["code"], question["options"][0]["value"], duration_ms=8000)
+
+    payload = _quality(token, session_id)
+    metrics = payload["metrics"]
+    assert metrics["average_source"] == "duration"
+    assert metrics["measured_items"] == len(questions)
+    assert metrics["average_seconds"] == 8.0
+    # 8 秒一题是正常速度，即便所有作答都发生在同一秒内也不该提示
+    assert "too_fast" not in [flag["code"] for flag in payload["flags"]]
+
+
+def test_short_duration_flags_even_when_timestamps_are_spread():
+    """回归：原来只看时间戳，把时间戳铺开就永远不报「答得快」。"""
+    token = _token()
+    _, session_id, _ = _filled(token, gap=60.0)
+    questions = _questions(token, session_id)
+    for question in questions:
+        _answer(token, session_id, question["code"], question["options"][0]["value"], duration_ms=500)
+
+    payload = _quality(token, session_id)
+    assert payload["metrics"]["average_seconds"] == 0.5
+    assert "too_fast" in [flag["code"] for flag in payload["flags"]]
+
+
+def test_duration_is_clamped_to_ten_minutes():
+    from app.api.assessments import MAX_DURATION_MS
+
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    code = _questions(token, session_id)[0]["code"]
+    _answer(token, session_id, code, _questions(token, session_id)[0]["options"][0]["value"], duration_ms=10**9)
+
+    with SessionLocal() as db:
+        row = (
+            db.query(AssessmentAnswer)
+            .filter(AssessmentAnswer.session_id == session_id, AssessmentAnswer.question_code == code)
+            .first()
+        )
+        assert row.duration_ms == MAX_DURATION_MS
+
+
+def test_invalid_duration_does_not_block_answer():
+    """计时字段不该拦住作答：坏值当没测到，答案照样落库。"""
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    question = _questions(token, session_id)[0]
+    _answer(token, session_id, question["code"], question["options"][0]["value"], duration_ms="abc")
+
+    with SessionLocal() as db:
+        row = (
+            db.query(AssessmentAnswer)
+            .filter(AssessmentAnswer.session_id == session_id)
+            .first()
+        )
+        assert row.duration_ms is None
+
+
+def test_reediting_answer_keeps_old_duration_when_not_reported():
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    question = _questions(token, session_id)[0]
+    _answer(token, session_id, question["code"], question["options"][0]["value"], duration_ms=30000)
+    # 改答案但前端没报时长：保留原来测到的，不能清成 None（更不能变成 0）
+    _answer(token, session_id, question["code"], question["options"][-1]["value"])
+
+    with SessionLocal() as db:
+        row = (
+            db.query(AssessmentAnswer)
+            .filter(AssessmentAnswer.session_id == session_id)
+            .first()
+        )
+        assert row.duration_ms == 30000
+
+
+def test_in_progress_session_does_not_flag_missing():
+    """填到一半时，「还没轮到的题」不是漏填。"""
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    question = _questions(token, session_id)[0]
+    _answer(token, session_id, question["code"], question["options"][0]["value"], duration_ms=8000)
+
+    payload = _quality(token, session_id)
+    assert payload["metrics"]["pending"] > 0
+    assert payload["metrics"]["unanswered"] > 0
+    assert "missing_items" not in [flag["code"] for flag in payload["flags"]]
+
+
+def test_finished_session_counts_pending_as_missing():
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    question = _questions(token, session_id)[0]
+    _answer(token, session_id, question["code"], question["options"][0]["value"], duration_ms=8000)
+    client.post(f"/api/v1/assessments/{session_id}/finish", headers=_headers(token))
+
+    payload = _quality(token, session_id)
+    assert payload["metrics"]["pending"] == 0
+    assert "missing_items" in [flag["code"] for flag in payload["flags"]]

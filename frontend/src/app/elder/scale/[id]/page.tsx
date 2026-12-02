@@ -1,11 +1,12 @@
 ﻿"use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { api, downloadAssessmentEvidence, fetchAssessmentQuality } from "@/lib/api";
 import { useCurrentUser } from "@/lib/useCurrentUser";
 import { assessmentStatusLabel } from "@/lib/format";
+import { elapsedMs } from "@/lib/answerDuration";
 import { applicableQuestions, buildFacts } from "@/lib/conditions";
 import {
   extractVoiceNumber,
@@ -282,6 +283,19 @@ export default function ElderScalePage() {
 
   const currentQuestion = visibleQuestions[index];
   const currentEntry = currentQuestion ? answers[currentQuestion.code] : undefined;
+
+  /**
+   * 本题在屏幕上出现了多久（A-11）。
+   *
+   * 用 ref 而不是 state：每次切换题目都要重置起点，但重置本身不该触发重渲染。
+   * 只有「题换了」才重置——同一题重渲染（语音听写、忙碌态切换）不能把计时清零，
+   * 否则答得慢的题会被记成答得快。
+   */
+  const questionStartedAt = useRef<number>(Date.now());
+  const currentCode = currentQuestion?.code;
+  useEffect(() => {
+    questionStartedAt.current = Date.now();
+  }, [currentCode]);
   const answeredCount = visibleQuestions.filter((question) =>
     isAnswered(answers[question.code]),
   ).length;
@@ -412,6 +426,9 @@ export default function ElderScalePage() {
         answer_source: proxyMode ? "proxy" : "self",
       };
       if (entry.measured !== undefined) body.measured = entry.measured;
+      // 单题停留时长：拍照留痕用，答得快不快看它，不看时间戳
+      const duration = elapsedMs(questionStartedAt.current);
+      if (duration !== null) body.duration_ms = duration;
       if (proxyMode) {
         body.proxy_flag = true;
         body.answered_by = proxyName.trim() || "家属";
@@ -592,10 +609,13 @@ export default function ElderScalePage() {
       }
       setBusy(true);
       try {
+        const spent = elapsedMs(questionStartedAt.current);
         await api.post(`/assessments/${session.id}/skip`, {
           question_code: currentQuestion.code,
           reason,
           answer_source: responder,
+          // 秒跳和想了一会儿才放弃，复核时是两种情形，跳过也留时长
+          ...(spent !== null ? { duration_ms: spent } : {}),
           ...(responder === "proxy"
             ? { proxy_flag: true, answered_by: proxyName.trim() }
             : {}),
