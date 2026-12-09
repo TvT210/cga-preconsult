@@ -1,44 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { MAX_DURATION_MS, createTimer, elapsedMs, formatDuration } from "./answerDuration";
-
-describe("elapsedMs", () => {
-  it("按毫秒返回两次取值之差", () => {
-    expect(elapsedMs(1_000, 4_500)).toBe(3_500);
-  });
-
-  it("四舍五入到整毫秒", () => {
-    expect(elapsedMs(0, 999.6)).toBe(1000);
-  });
-
-  it("超过十分钟按上限截断", () => {
-    // 页面开着去接电话时，浏览器能算到几十分钟；截断而不是丢弃
-    expect(elapsedMs(0, 45 * 60 * 1000)).toBe(MAX_DURATION_MS);
-  });
-
-  it("起点缺失返回 null 而不是 0", () => {
-    // 0 在服务端会被当成「秒答」，凭空多一条异常
-    expect(elapsedMs(null, 10_000)).toBeNull();
-    expect(elapsedMs(undefined, 10_000)).toBeNull();
-  });
-
-  it("时钟回拨返回 null", () => {
-    expect(elapsedMs(10_000, 5_000)).toBeNull();
-  });
-
-  it("非有限值不至于算出 NaN", () => {
-    expect(elapsedMs(Number.NaN, 10)).toBeNull();
-    expect(elapsedMs(0, Number.POSITIVE_INFINITY)).toBeNull();
-  });
-
-  it("刚好为零时返回 0（同一次事件循环内点击）", () => {
-    expect(elapsedMs(5_000, 5_000)).toBe(0);
-  });
-});
+import { MAX_DURATION_MS, createTimer, formatDuration } from "./answerDuration";
 
 describe("createTimer（A-13 净停留）", () => {
   it("没有暂停时与墙钟一致", () => {
     const timer = createTimer(1_000);
     expect(timer.elapsed(6_000)).toBe(5_000);
+  });
+
+  it("四舍五入到整毫秒", () => {
+    // 后端按整数收，带小数的毫秒会被判成非法值
+    const timer = createTimer(0);
+    expect(timer.elapsed(999.6)).toBe(1000);
+  });
+
+  it("起点非有限值返回 null 而不是 NaN", () => {
+    const timer = createTimer(Number.NaN);
+    expect(timer.elapsed(10)).toBeNull();
   });
 
   it("朗读区间被扣掉", () => {

@@ -13,23 +13,6 @@
 /** 与后端 `MAX_DURATION_MS` 对齐：一题最多记 10 分钟，超出按上限截断。 */
 export const MAX_DURATION_MS = 10 * 60 * 1000;
 
-/**
- * 起点到现在的毫秒数。
- *
- * 起点缺失、时钟回拨（`now < startedAt`）、非有限值一律返回 `null`，
- * 表示「没测到」——不能返回 0，0 在质量校验里等于「秒答」，会凭空造出一条异常。
- */
-export function elapsedMs(
-  startedAt: number | null | undefined,
-  now: number = Date.now(),
-): number | null {
-  if (startedAt === null || startedAt === undefined) return null;
-  if (!Number.isFinite(startedAt) || !Number.isFinite(now)) return null;
-  const delta = now - startedAt;
-  if (!Number.isFinite(delta) || delta < 0) return null;
-  return Math.min(Math.round(delta), MAX_DURATION_MS);
-}
-
 /** 暂停原因。用字符串而不是布尔，是因为「朗读中」与「页面在后台」可能同时成立。 */
 export type PauseReason = "speaking" | "hidden" | (string & {});
 
@@ -49,7 +32,7 @@ export interface DurationTimer {
 /**
  * 可暂停的计时器（A-13）。
  *
- * A-11 的 `elapsedMs()` 量的是墙钟：从题目出现到交答案，中间发生什么都算进去。
+ * A-11 的计时量的是墙钟：从题目出现到交答案，中间发生什么都算进去。
  * 有两个场景会把这份时长算歪，而且都往「答得快」的方向偏：
  *
  * 1. **系统朗读**：老人按「朗读」听一遍题干与选项，这段时间老人在听、不在答。
