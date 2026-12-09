@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { api, downloadAssessmentEvidence, fetchAssessmentQuality } from "@/lib/api";
 import { useCurrentUser } from "@/lib/useCurrentUser";
 import { assessmentStatusLabel } from "@/lib/format";
-import { elapsedMs } from "@/lib/answerDuration";
+import { createTimer } from "@/lib/answerDuration";
 import { applicableQuestions, buildFacts } from "@/lib/conditions";
 import {
   extractVoiceNumber,
@@ -285,17 +285,38 @@ export default function ElderScalePage() {
   const currentEntry = currentQuestion ? answers[currentQuestion.code] : undefined;
 
   /**
-   * 本题在屏幕上出现了多久（A-11）。
+   * 本题的**净停留时长**（A-11 起算、A-13 起扣暂停）。
    *
    * 用 ref 而不是 state：每次切换题目都要重置起点，但重置本身不该触发重渲染。
    * 只有「题换了」才重置——同一题重渲染（语音听写、忙碌态切换）不能把计时清零，
    * 否则答得慢的题会被记成答得快。
+   *
+   * 两段不计入：系统朗读（老人在听，不在答）、页面切到后台（没在看屏幕）。
+   * 扣掉之后这个数才接近「老人面对这道题的实际用时」，质量校验拿它判「答得快」
+   * 才不会把「听了两遍题干」算成秒答。
    */
-  const questionStartedAt = useRef<number>(Date.now());
+  const timerRef = useRef(createTimer());
   const currentCode = currentQuestion?.code;
   useEffect(() => {
-    questionStartedAt.current = Date.now();
+    timerRef.current.reset();
   }, [currentCode]);
+
+  // 页面切到后台（接电话、锁屏、换标签页）时暂停；回来再继续
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) timerRef.current.pause("hidden");
+      else timerRef.current.resume("hidden");
+    };
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // 朗读期间同样不算作答时间
+  const handleSpeakingChange = useCallback((speaking: boolean) => {
+    if (speaking) timerRef.current.pause("speaking");
+    else timerRef.current.resume("speaking");
+  }, []);
   const answeredCount = visibleQuestions.filter((question) =>
     isAnswered(answers[question.code]),
   ).length;
@@ -427,7 +448,7 @@ export default function ElderScalePage() {
       };
       if (entry.measured !== undefined) body.measured = entry.measured;
       // 单题停留时长：拍照留痕用，答得快不快看它，不看时间戳
-      const duration = elapsedMs(questionStartedAt.current);
+      const duration = timerRef.current.elapsed();
       if (duration !== null) body.duration_ms = duration;
       if (proxyMode) {
         body.proxy_flag = true;
@@ -609,7 +630,7 @@ export default function ElderScalePage() {
       }
       setBusy(true);
       try {
-        const spent = elapsedMs(questionStartedAt.current);
+        const spent = timerRef.current.elapsed();
         await api.post(`/assessments/${session.id}/skip`, {
           question_code: currentQuestion.code,
           reason,
@@ -764,6 +785,7 @@ export default function ElderScalePage() {
         sticky
         allowInput
         inputHint={voiceHint}
+        onSpeakingChange={handleSpeakingChange}
         onTranscript={(text, final) => {
           // 半句话不落答案：等识别定稿再写，避免老人改口时留下错的分值
           if (final) applyVoiceAnswer(text);

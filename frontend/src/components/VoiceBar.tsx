@@ -37,6 +37,13 @@ export interface VoiceBarProps {
   className?: string;
   /** 吸顶常驻（量表页用）：滚动时朗读按钮始终可点 */
   sticky?: boolean;
+  /**
+   * 朗读开始/结束的通知（A-13）。
+   *
+   * 量表页拿它暂停本题计时：老人在听题，不是在答题。念多久由浏览器事件决定，
+   * 调用方不需要知道时长，只需要知道「现在是否在念」。
+   */
+  onSpeakingChange?: (speaking: boolean) => void;
 }
 
 /** 人声名太长（如 Microsoft Huihui - Chinese (Simplified)），列表里只显示前段 */
@@ -58,6 +65,7 @@ export function VoiceBar({
   inputHint,
   className = "",
   sticky = false,
+  onSpeakingChange,
 }: VoiceBarProps) {
   const toast = useToast();
   const { prefs, ready, nudgeRate, setVoiceName, setAutoSpeak } = useElderPrefs();
@@ -73,12 +81,22 @@ export function VoiceBar({
   /** 已回调过的 final 结果条数：只把新增的部分交给调用方，避免重复追加 */
   const finalCountRef = useRef(0);
   const lastAutoRef = useRef("");
+  /** 朗读结束的兜底定时器：个别浏览器不触发 end 事件，不能让「朗读中」永远为真 */
+  const fallbackRef = useRef<number | null>(null);
   const supportSpeak = canSpeak();
   const supportInput = canRecognizeSpeech();
+
+  const clearFallback = useCallback(() => {
+    if (fallbackRef.current !== null) {
+      window.clearTimeout(fallbackRef.current);
+      fallbackRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
       stopSpeaking();
+      if (fallbackRef.current !== null) window.clearTimeout(fallbackRef.current);
       try {
         recognitionRef.current?.abort();
       } catch {
@@ -101,34 +119,68 @@ export function VoiceBar({
     setLastHeard("");
   }, [speechText]);
 
+  /**
+   * 发起朗读，并把「念完了」这件事交给调用方。
+   *
+   * 结束时间以 `utterance.onend` 为准（A-13）：调用方要拿这段时间去扣单题停留时长，
+   * 估出来的「字数 × 常数」误差太大，扣多扣少都会让「答得快」判定失真。
+   */
+  const beginSpeak = useCallback(
+    (text: string) => {
+      const ok = speakText(text, {
+        rate: prefs.rate,
+        voiceName: prefs.voiceName,
+        onEnd: () => {
+          clearFallback();
+          setSpeaking(false);
+        },
+      });
+      if (!ok) return false;
+      setSpeaking(true);
+      clearFallback();
+      // 0.9 语速约每秒 4 字；按每字 400ms 兜底，宁可晚收尾也不要提前恢复计时
+      fallbackRef.current = window.setTimeout(
+        () => {
+          fallbackRef.current = null;
+          setSpeaking(false);
+        },
+        Math.max(8000, text.length * 400),
+      );
+      return true;
+    },
+    [prefs.rate, prefs.voiceName, clearFallback],
+  );
+
+  // 朗读状态变化通知外部：量表页据此暂停/恢复本题计时
+  useEffect(() => {
+    onSpeakingChange?.(speaking);
+  }, [speaking, onSpeakingChange]);
+
   const handleSpeak = useCallback(() => {
     if (!supportSpeak) {
       toast("当前浏览器不支持语音播报，请阅读屏幕文字。", "warning");
       return;
     }
-    const ok = speakText(speechText, { rate: prefs.rate, voiceName: prefs.voiceName });
-    if (ok) {
-      setSpeaking(true);
-      window.setTimeout(() => setSpeaking(false), Math.max(1500, speechText.length * 260));
-    } else {
+    if (!beginSpeak(speechText)) {
       toast("语音播报启动失败，请阅读屏幕文字。", "warning");
     }
-  }, [speechText, prefs.rate, prefs.voiceName, supportSpeak, toast]);
+  }, [speechText, supportSpeak, toast, beginSpeak]);
 
   // 自动朗读：内容换了才读，同一道题重渲染不会重复念
   useEffect(() => {
     if (!prefs.autoSpeak || !ready || !supportSpeak || !speechText) return;
     if (lastAutoRef.current === speechText) return;
     lastAutoRef.current = speechText;
-    speakText(speechText, { rate: prefs.rate, voiceName: prefs.voiceName });
-  }, [prefs.autoSpeak, prefs.rate, prefs.voiceName, ready, speechText, supportSpeak]);
+    beginSpeak(speechText);
+  }, [prefs.autoSpeak, prefs.rate, prefs.voiceName, ready, speechText, supportSpeak, beginSpeak]);
 
   const handleStop = useCallback(() => {
     stopSpeaking();
+    clearFallback();
     setSpeaking(false);
     // 停过之后同一句话还能再点「朗读」，不用换题才生效
     lastAutoRef.current = speechText;
-  }, [speechText]);
+  }, [speechText, clearFallback]);
 
   const startRecognition = useCallback(() => {
     if (!supportInput) return;

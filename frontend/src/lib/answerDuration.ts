@@ -30,6 +30,84 @@ export function elapsedMs(
   return Math.min(Math.round(delta), MAX_DURATION_MS);
 }
 
+/** 暂停原因。用字符串而不是布尔，是因为「朗读中」与「页面在后台」可能同时成立。 */
+export type PauseReason = "speaking" | "hidden" | (string & {});
+
+export interface DurationTimer {
+  /** 换题时重置起点，暂停原因保持不变（页面还在后台就继续暂停）。 */
+  reset(now?: number): void;
+  /** 进入暂停。同一原因重复调用不会重复计。 */
+  pause(reason: PauseReason, now?: number): void;
+  /** 退出某个原因的暂停；全部原因都退出后才继续计时。 */
+  resume(reason: PauseReason, now?: number): void;
+  /** 到此刻为止的净停留毫秒数；测不到返回 null。 */
+  elapsed(now?: number): number | null;
+  /** 当前生效的暂停原因，便于排查「为什么这题只有 0 秒」。 */
+  pausedReasons(): PauseReason[];
+}
+
+/**
+ * 可暂停的计时器（A-13）。
+ *
+ * A-11 的 `elapsedMs()` 量的是墙钟：从题目出现到交答案，中间发生什么都算进去。
+ * 有两个场景会把这份时长算歪，而且都往「答得快」的方向偏：
+ *
+ * 1. **系统朗读**：老人按「朗读」听一遍题干与选项，这段时间老人在听、不在答。
+ *    一道 30 秒的朗读直接进平均，会把整卷平均拉低到「偏快」区间。
+ * 2. **页面切到后台**：接电话、锁屏、换到别的标签页，回来接着答。
+ *    浏览器不区分「在答」和「没在看」，墙钟照走。
+ *
+ * 所以这里改成「净停留」：把暂停区间从总时长里扣掉。用**原因集合**而不是一个
+ * 布尔，是因为两个暂停源会同时成立——朗读时切到后台，先结束朗读不能就恢复计时，
+ * 页面还在后台。
+ *
+ * 它仍然不是「老人想了多久」：走神、发呆、跟家属商量都算在里面。
+ * 浏览器能测到的极限就在这里，报告里要如实这么写。
+ */
+export function createTimer(startedAt: number = Date.now()): DurationTimer {
+  let start = startedAt;
+  let pausedSince: number | null = null;
+  let pausedTotal = 0;
+  const reasons = new Set<PauseReason>();
+
+  const closePause = (now: number) => {
+    if (pausedSince !== null && now >= pausedSince) {
+      pausedTotal += now - pausedSince;
+    }
+    pausedSince = null;
+  };
+
+  return {
+    reset(now = Date.now()) {
+      start = now;
+      pausedTotal = 0;
+      // 重置时若仍处于暂停（页面在后台切了题），从此刻重新起算暂停，
+      // 否则恢复时会把「切题之前」那段也算成暂停，时长被吃掉。
+      pausedSince = reasons.size > 0 ? now : null;
+    },
+    pause(reason, now = Date.now()) {
+      if (reasons.has(reason)) return;
+      if (reasons.size === 0) pausedSince = now;
+      reasons.add(reason);
+    },
+    resume(reason, now = Date.now()) {
+      if (!reasons.delete(reason)) return;
+      if (reasons.size === 0) closePause(now);
+    },
+    elapsed(now = Date.now()) {
+      if (!Number.isFinite(start) || !Number.isFinite(now)) return null;
+      // 暂停中按「暂停起点」结算：暂停期间无论过多久都不计入
+      const end = pausedSince !== null ? pausedSince : now;
+      const delta = end - start - pausedTotal;
+      if (!Number.isFinite(delta) || delta < 0) return null;
+      return Math.min(Math.round(delta), MAX_DURATION_MS);
+    },
+    pausedReasons() {
+      return [...reasons];
+    },
+  };
+}
+
 /** 展示用：毫秒 → 「12 秒」/「1 分 05 秒」，只给复核页与测试看。 */
 export function formatDuration(ms?: number | null): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "未记录";

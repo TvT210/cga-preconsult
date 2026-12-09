@@ -324,6 +324,8 @@ export interface AssessmentAnswer {
   answered_by?: string;
   skipped?: boolean;
   skip_reason?: string;
+  /** 单题停留时长（毫秒，A-15 展示用）；旧数据为 null，表示没测到 */
+  duration_ms?: number | null;
 }
 
 export interface AssessmentSession {

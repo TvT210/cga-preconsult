@@ -47,6 +47,8 @@ def answer_records(db: Session, session_id: int) -> dict[str, AnswerRecord]:
             # 旧数据的 answer_source 为空：有 proxy_flag 视为代答，否则视为本人
             answer_source=(row.answer_source or "")
             or (RESPONDER_PROXY if row.proxy_flag else RESPONDER_SELF),
+            # 复核页要看「这一题答了多久」，与质量校验用同一个数
+            duration_ms=row.duration_ms,
         )
     return records
 

@@ -354,3 +354,25 @@ def test_export_is_audited():
         assert {"json", "csv"} <= formats
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------- 判定标准留痕（A-14）
+
+
+def test_pace_carries_threshold_snapshot():
+    """证据包要带上判定标准，报告里的「按 X 秒/题判定」事后对得上。"""
+    token = _token()
+    _, session_id = _completed(token, SUM_SCALE, pick=0)
+
+    thresholds = _evidence(token, session_id)["integrity"]["pace"]["thresholds"]
+    assert thresholds["fast_item_seconds"] > 0
+    assert thresholds["fast_average_seconds"] > 0
+    assert thresholds["source"] in {"default", "config"}
+    assert set(thresholds) == {
+        "fast_item_seconds",
+        "fast_average_seconds",
+        "straight_run_limit",
+        "proxy_ratio_limit",
+        "max_gap_seconds",
+        "source",
+    }

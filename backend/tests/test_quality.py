@@ -581,3 +581,17 @@ def test_finished_session_counts_pending_as_missing():
     payload = _quality(token, session_id)
     assert payload["metrics"]["pending"] == 0
     assert "missing_items" in [flag["code"] for flag in payload["flags"]]
+
+
+def test_session_detail_exposes_per_question_duration():
+    """A-15：复核页要能看到「这一题用了多久」，不必只靠整卷平均值。"""
+    token = _token()
+    patient_id = _new_patient(token)
+    session_id = _new_session(token, patient_id)
+    question = _questions(token, session_id)[0]
+    _answer(token, session_id, question["code"], question["options"][0]["value"], duration_ms=12000)
+
+    detail = client.get(f"/api/v1/assessments/{session_id}", headers=_headers(token))
+    assert detail.status_code == 200, detail.text
+    answer = detail.json()["data"]["answers"][0]
+    assert answer["duration_ms"] == 12000
