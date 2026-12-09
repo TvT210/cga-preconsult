@@ -161,7 +161,12 @@ def _pace(items: list[dict]) -> dict:
     answered = [item for item in items if item["status"] == "answered"]
     stamps = [item["_answered_at"] for item in answered if item["_answered_at"]]
     durations = [item["duration_seconds"] for item in answered if item.get("duration_seconds") is not None]
-    return pace(stamps, durations, thresholds_from_settings(settings))
+    limits = thresholds_from_settings(settings)
+    rhythm = pace(stamps, durations, limits)
+    # 判定标准随证据包一起归档（A-14）：报告里写「按 1 秒/题判定」时，
+    # 事后能在这份导出物里查到当时用的是默认值还是机构配置。
+    rhythm["thresholds"] = limits.as_dict()
+    return rhythm
 
 
 def _integrity(

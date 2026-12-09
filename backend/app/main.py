@@ -41,6 +41,17 @@ from app.db.init_db import init_db
 async def lifespan(app: FastAPI):
     """启动时建表并播种（幂等），并记录事件循环供实时通知投递。"""
     init_db(seed=True)
+    # 采集质量的阈值变了就留一条审计（A-14）。失败不能挡住启动：
+    # 这是「事后可追溯」的附加信息，不是服务能不能起来的条件。
+    try:
+        from app.db.base import SessionLocal
+        from app.services.audit import record_threshold_snapshot
+        from app.services.collection_quality import thresholds_from_settings
+
+        with SessionLocal() as db:
+            record_threshold_snapshot(db, thresholds_from_settings(settings))
+    except Exception:  # noqa: BLE001 - 启动审计失败不影响主流程
+        pass
     # 同步路由在线程池里执行，广播任务需要投递回主事件循环
     realtime.manager.bind_loop(asyncio.get_running_loop())
     yield

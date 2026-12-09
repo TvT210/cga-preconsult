@@ -10,6 +10,14 @@ export interface SpeechOptions {
   lang?: string;
   /** 指定人声（`SpeechSynthesisVoice.name`）；找不到时回退浏览器默认 */
   voiceName?: string;
+  /**
+   * 朗读结束（含被打断、出错）时回调。
+   *
+   * A-13 用它把朗读区间从单题停留时长里扣掉：只有知道「什么时候念完」，
+   * 才能把这段时间还回去。不用 `text.length * 常数` 估算——语速、标点停顿、
+   * 人声不同，估出来的误差比要扣的时间本身还大。
+   */
+  onEnd?: () => void;
 }
 
 /** 可选人声（只保留与真人无关的元数据，便于在 UI 上直接列出来） */
@@ -88,11 +96,24 @@ function resolveVoice(voiceName?: string) {
   }
 }
 
+/**
+ * 当前正在朗读的那一段。
+ *
+ * 留着它是为了在打断时先摘掉回调：`synth.cancel()` 会触发上一段的 end 事件，
+ * 如果那段还挂着 onEnd，就会在「新一段刚开始」之后把状态改回「没在念」。
+ */
+let currentUtterance: SpeechSynthesisUtterance | null = null;
+
 /** 朗读文本；返回是否成功发起朗读 */
 export function speakText(text: string, options: SpeechOptions = {}): boolean {
   if (!canSpeak() || !text) return false;
   try {
     const synth = window.speechSynthesis;
+    if (currentUtterance) {
+      currentUtterance.onend = null;
+      currentUtterance.onerror = null;
+      currentUtterance = null;
+    }
     synth.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = options.lang ?? "zh-CN";
@@ -101,6 +122,14 @@ export function speakText(text: string, options: SpeechOptions = {}): boolean {
     const voice = resolveVoice(options.voiceName);
     // 存过的人声可能已从系统里被删掉：找不到就不设，跟随默认，不要静默换语言
     if (voice) utterance.voice = voice;
+    // 念完与被系统打断都算「这一段结束了」，扣时长的逻辑不区分这两种
+    const finish = () => {
+      if (currentUtterance === utterance) currentUtterance = null;
+      options.onEnd?.();
+    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
+    currentUtterance = utterance;
     synth.speak(utterance);
     return true;
   } catch {
@@ -112,6 +141,11 @@ export function speakText(text: string, options: SpeechOptions = {}): boolean {
 export function stopSpeaking(): void {
   if (!canSpeak()) return;
   try {
+    if (currentUtterance) {
+      currentUtterance.onend = null;
+      currentUtterance.onerror = null;
+      currentUtterance = null;
+    }
     window.speechSynthesis.cancel();
   } catch {
     /* 忽略 */

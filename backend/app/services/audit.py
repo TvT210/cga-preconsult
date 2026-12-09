@@ -172,3 +172,33 @@ def quality_metrics(db: Session) -> dict[str, Any]:
         ),
         "generated_at": dt.datetime.now().isoformat(),
     }
+
+
+QUALITY_THRESHOLD_ACTION = "quality_threshold"
+
+
+def record_threshold_snapshot(db: Session, thresholds) -> AuditLog | None:
+    """阈值快照：与上一条记录不同才写（A-14）。
+
+    采集质量的判定标准（单题几秒算秒答、平均几秒算偏快）是可配置项，
+    改一次配置，全系统的判定口径就变了；但配置本身在 `config.yaml` 或环境变量里，
+    没有版本、没有时间，事后无法回答「这份报告当时是按哪套标准判的」。
+
+    所以启动时把当前阈值写一条审计：只在**与上次不同**时写，避免每次重启都刷一条。
+    这样改阈值这件事在审计列表里就有了时间点与前后值，报告里的「按 X 秒/题判定」
+    也能对上当时的那一条记录。
+
+    返回新写入的日志；未变化时返回 None。
+    """
+    current = thresholds.as_dict()
+    last = (
+        db.query(AuditLog)
+        .filter(AuditLog.action == QUALITY_THRESHOLD_ACTION)
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    if last is not None and (last.detail or {}) == current:
+        return None
+    entry = record(db, None, QUALITY_THRESHOLD_ACTION, "settings", "quality", current)
+    db.commit()
+    return entry

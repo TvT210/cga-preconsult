@@ -161,6 +161,9 @@ def _session_payload(db: Session, session: AssessmentSession, include_questions:
                 "answer_source": record.answer_source,
                 "proxy_flag": record.proxy_flag,
                 "answered_by": record.answered_by,
+                # 单题停留时长（A-15）：复核时能看出「哪一题是点过去的」，
+                # 不必等到质量画像的平均值。历史数据为 None，前端显示「未记录」。
+                "duration_ms": record.duration_ms,
             }
             for code, record in answers.items()
         ],

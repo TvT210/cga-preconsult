@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { assessmentStatusLabel, formatDateTime } from "@/lib/format";
+import { formatDuration } from "@/lib/answerDuration";
 import {
   answerSourceLabel,
   normalizeSource,
@@ -115,6 +116,8 @@ export default function StaffReviewPage() {
   const [measuredMap, setMeasuredMap] = useState<Record<string, number | undefined>>({});
   /** 逐题作答来源（A-5）：self / proxy / staff */
   const [answerSources, setAnswerSources] = useState<Record<string, AnswerSource>>({});
+  /** 逐题停留时长（A-15）：复核时看「哪一题是点过去的」，没有实测的历史数据不显示 */
+  const [answerDurations, setAnswerDurations] = useState<Record<string, number>>({});
   const [comment, setComment] = useState("");
   const [activeCode, setActiveCode] = useState<string | null>(null);
   /** 复核前的判读结果，用于改分前后对比 */
@@ -179,6 +182,8 @@ export default function StaffReviewPage() {
       const measured: Record<string, number | undefined> = {};
       // 逐题作答来源（A-5）：复核时要能定位「哪几题的答案是家属转述的」
       const sources: Record<string, AnswerSource> = {};
+      // 逐题停留时长（A-15）：与质量画像同一份实测数据
+      const durations: Record<string, number> = {};
       (detail.answers ?? []).forEach((answer: AssessmentAnswer) => {
         if (!answer?.question_code) return;
         answers[answer.question_code] = answer.value ?? null;
@@ -189,11 +194,15 @@ export default function StaffReviewPage() {
         if (typeof answer.measured === "number") {
           measured[answer.question_code] = answer.measured;
         }
+        if (typeof answer.duration_ms === "number") {
+          durations[answer.question_code] = answer.duration_ms;
+        }
       });
       setOriginal(answers);
       setOriginalScores(scores);
       setMeasuredMap(measured);
       setAnswerSources(sources);
+      setAnswerDurations(durations);
       setEdited(answers);
       setActiveCode((prev) => prev ?? questionList[0]?.code ?? null);
     } catch (err) {
@@ -665,6 +674,16 @@ export default function StaffReviewPage() {
                   answerSources[activeQuestion.code] !== "self" ? (
                     <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-clin-xs text-amber-900">
                       {answerSourceLabel(answerSources[activeQuestion.code])}
+                    </span>
+                  ) : null}
+                  {/* 单题停留时长（A-15）：只报数，不在这里判「快不快」——
+                      阈值可配置，前端再写一个判定就成了第二套口径 */}
+                  {answerDurations[activeQuestion.code] !== undefined ? (
+                    <span
+                      className="rounded border border-clin-border bg-clin-muted px-1.5 py-0.5 text-clin-xs text-clin-fg-muted"
+                      title="本题在屏幕上停留的净时长，已扣除朗读与切到后台的时间"
+                    >
+                      用时 {formatDuration(answerDurations[activeQuestion.code])}
                     </span>
                   ) : null}
                 </div>
