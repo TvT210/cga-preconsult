@@ -196,7 +196,13 @@ class AssessmentAnswer(Base):
     answer_source: Mapped[str] = mapped_column(String(16), default="self")
     proxy_flag: Mapped[bool] = mapped_column(Boolean, default=False)
     answered_by: Mapped[str] = mapped_column(String(64), default="")
+    # 最后一次作答的时间点。同一题改答案会刷新它（「最近一次改动」），
+    # 所以它不能当「这一题想了多久」用——单题时长另记在 duration_ms。
     answered_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
+    # 单题停留时长（毫秒），由老人端计时后随作答一并提交（A-11）。
+    # 允许为空：本列之前的历史作答没有测过，空表示「没测到」，不能用 0 顶替——
+    # 0 会被质量校验当成「秒答」，等于凭空给人添一条异常。
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class AssessmentScore(Base):

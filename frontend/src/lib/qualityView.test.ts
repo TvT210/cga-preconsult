@@ -36,6 +36,10 @@ function quality(patch: Partial<AssessmentQuality> = {}): AssessmentQuality {
       fast_items: 0,
       longest_run: 6,
       longest_run_label: "否",
+      average_source: "duration",
+      measured_items: 10,
+      excluded_gaps: 0,
+      pending: 0,
     },
     ...patch,
   };

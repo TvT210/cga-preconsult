@@ -466,6 +466,29 @@ def get_assessment(
     return payload
 
 
+# 单题停留时长按 10 分钟封顶（A-11）。老人开着页面去接电话、吃饭，
+# 浏览器里累计出来的数字可以到几十分钟；如实记下来只会让「平均每题」
+# 变成没有意义的数字。截断而不是丢弃：至少还能说明「这题花了不少时间」。
+MAX_DURATION_MS = 10 * 60 * 1000
+
+
+def _duration_ms(raw) -> int | None:
+    """把前端上报的单题停留时长收成 0~10 分钟的整数毫秒。
+
+    非法值一律当「没测到」（None），不抛 4xx：测速字段不该拦住作答，
+    老人端把答案交上来才是要紧事。
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        value = int(float(raw))
+    except (TypeError, ValueError):
+        return None
+    if value < 0:
+        return None
+    return min(value, MAX_DURATION_MS)
+
+
 def _band_for(measured: float, options: list[dict]) -> dict | None:
     """按实测值匹配分档选项：用于 SPPB 步速/起坐、洼田饮水时间等实测项。"""
     for option in options:
@@ -487,6 +510,7 @@ def _apply_answer(
     proxy_flag: bool,
     answered_by: str,
     answer_source: str = "",
+    duration_ms: int | None = None,
 ) -> AssessmentAnswer:
     scale = get_scale(db, session.scale_code) or {}
     table = _question_table(scale)
@@ -561,6 +585,10 @@ def _apply_answer(
     answer.proxy_flag = source == RESPONDER_PROXY
     answer.answered_by = (answered_by or "").strip() if source == RESPONDER_PROXY else ""
     answer.answered_at = dt.datetime.now(dt.timezone.utc)
+    # 改答案会把 answered_at 刷新成现在，这一题原本「想了多久」就没了；
+    # duration_ms 是前端按题计的停留时长，两者分开存，质量校验用后者。
+    if duration_ms is not None:
+        answer.duration_ms = duration_ms
 
     total = len(_questions(scale))
     db.flush()
@@ -600,6 +628,7 @@ def submit_answer(
         bool(payload.get("proxy_flag")),
         payload.get("answered_by", ""),
         payload.get("answer_source", ""),
+        _duration_ms(payload.get("duration_ms")),
     )
     db.commit()
 
@@ -663,6 +692,10 @@ def skip_question(
     answer.proxy_flag = source == RESPONDER_PROXY
     answer.answered_by = (payload.get("answered_by") or "").strip() if source == RESPONDER_PROXY else ""
     answer.answered_at = dt.datetime.now(dt.timezone.utc)
+    # 跳过也留时长：秒跳与想了一会儿才放弃，在复核时是两种情形。
+    skipped_duration = _duration_ms(payload.get("duration_ms"))
+    if skipped_duration is not None:
+        answer.duration_ms = skipped_duration
     db.commit()
     return {
         "question_code": question_code,
