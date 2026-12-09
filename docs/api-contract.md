@@ -539,6 +539,36 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 - `Content-Disposition` 同时给 ASCII 兜底 `filename="evidence_{id}.csv"` 与 RFC 5987 的 `filename*=UTF-8''评估证据_...csv`。
 - 响应头 `X-Evidence-Items` 为明细行数，便于导入方先校验再落库。
 
+### GET `/assessments/{session_id}/quality` ✅ → 采集质量画像
+回答「这份问卷答得靠不靠得住」，与 `GET /admin/quality-metrics`（组织级质控看板，管理员）不是一件事：本端点只针对**单份问卷**，权限同会话详情（老人仅限本人）。
+
+```json
+{
+  "level": "attention",
+  "level_label": "建议留意",
+  "summary": "有 2 处建议留意，医生看结果时会一并看到。",
+  "flags": [
+    { "code": "straight_lining", "severity": "medium", "title": "连续几题选了同一个答案",
+      "detail": "有连续 6 题都选了「否」。", "advice": "一路点同一个选项时，真正有问题的题容易被带过去。……" }
+  ],
+  "metrics": {
+    "total": 10, "answered": 10, "skipped": 0, "unanswered": 0,
+    "proxy_answered": 0, "proxy_ratio": 0.0,
+    "average_seconds": 21.3, "span_seconds": 213.0, "fast_items": 0,
+    "longest_run": 6, "longest_run_label": "否"
+  },
+  "thresholds": { "fast_item_seconds": 1.0, "fast_average_seconds": 3.0, "straight_run_limit": 5, "proxy_ratio_limit": 0.8 },
+  "session": { "id": 12, "patient_id": 3, "scale_code": "B.1", "scale_name": "…", "status": "finished", "responder": "self" },
+  "score": { "total": 72, "level": "…", "needs_manual_review": false }
+}
+```
+
+- `level`：`ok` 未见异常 / `attention` 建议留意 / `suspect` 建议先核实。**只提示不判废**：不改总分、不改判读等级、不阻止提交。
+- `flags[].code`：`too_fast`（整卷平均每题 < 3 秒，或秒答题占比 ≥ 30%）、`straight_lining`（连续 ≥ 5 题同一选项）、`missing_items`（缺项/跳过，占比 ≥ 20% 升为 `suspect`）、`proxy_heavy`（代答占比 ≥ 80%，只到 `low`——代答是合法情形）。
+- `metrics.total` 只统计**本次路径上适用**的题：分支不适用的题不算缺项（与证据包里「所有缺口都列出」的口径不同）。
+- `thresholds` 随结果返回，供前端与报告说明判定标准。
+- 本端点只读：不写库、不改会话状态与进度。
+
 ---
 
 ## 6. 报告 `/reports`

@@ -1045,3 +1045,54 @@ export interface ElderSupport {
   hours: string;
   note: string;
 }
+
+/* ------------------------------------------------------------------ */
+/* 采集质量校验（A-10）                                                */
+/* ------------------------------------------------------------------ */
+
+/** 一条质量提示。文案由后端给，前端只负责排版与配色 */
+export interface QualityFlag {
+  /** too_fast | straight_lining | missing_items | proxy_heavy */
+  code: string;
+  severity: "high" | "medium" | "low";
+  title: string;
+  /** 具体数字，例如「有连续 6 题都选了「否」。」 */
+  detail: string;
+  /** 给老人的做法建议，不是判废结论 */
+  advice: string;
+}
+
+/** 节奏与构成指标，全部来自服务端计算，前端不重算 */
+export interface CollectionQualityMetrics {
+  total: number;
+  answered: number;
+  skipped: number;
+  unanswered: number;
+  proxy_answered: number;
+  proxy_ratio: number;
+  average_seconds: number | null;
+  span_seconds: number | null;
+  fast_items: number;
+  longest_run: number;
+  longest_run_label: string;
+}
+
+/** `GET /assessments/{id}/quality` 的返回 */
+export interface AssessmentQuality {
+  /** ok 未见异常 / attention 建议留意 / suspect 建议先核实 */
+  level: "ok" | "attention" | "suspect";
+  level_label: string;
+  summary: string;
+  flags: QualityFlag[];
+  metrics: CollectionQualityMetrics;
+  thresholds?: Record<string, number>;
+  session?: {
+    id: number;
+    patient_id: number;
+    scale_code: string;
+    scale_name: string;
+    status: string;
+    responder: string;
+  };
+  score?: { total: number; level: string; needs_manual_review: boolean } | null;
+}
