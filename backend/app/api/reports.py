@@ -13,7 +13,7 @@ router = new_router()
 from app.core.deps import ROLE_ELDER, ensure_patient_access, get_current_user, require_staff
 from app.db.base import get_db
 from app.db.models import CgaReport, ReportTemplate, User
-from app.services import audit, report as report_service
+from app.services import audit, report as report_service, report_diff
 
 
 def _payload(row: CgaReport) -> dict:
@@ -110,6 +110,65 @@ def get_report(
     audit.record(db, user, "view", "report", report_id)
     db.commit()
     return _payload(row)
+
+
+@router.get("/reports/{report_id}/diff/{other_id}")
+def diff_reports(
+    report_id: int,
+    other_id: int,
+    include_volatile: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """比对同一患者的两份报告，按章节给出差异。
+
+    `report_id` 是基准（变前），`other_id` 是对照（变后）。两份报告必须属于同一患者，
+    否则比对没有意义，直接 400。
+
+    `include_volatile` 为真时把生成时刻、报告编号这类每份必然不同的字段也算进差异；
+    默认排除，避免每次对比都被它们刷屏。
+
+    只读：不改报告、不改锁状态，写一条审计便于回答「谁在什么时候对比过哪两份」。
+    """
+    base = db.get(CgaReport, report_id)
+    if base is None:
+        raise HTTPException(status_code=404, detail="报告不存在")
+    other = db.get(CgaReport, other_id)
+    if other is None:
+        raise HTTPException(status_code=404, detail="对照报告不存在")
+    # 两份都要过越权校验：只校验基准会被对照报告绕过
+    ensure_patient_access(user, base.patient_id)
+    ensure_patient_access(user, other.patient_id)
+    if base.patient_id != other.patient_id:
+        raise HTTPException(status_code=400, detail="两份报告不属于同一患者，无法比对")
+
+    result = report_diff.diff_sections(
+        base.sections,
+        other.sections,
+        include_volatile=include_volatile,
+    )
+    result["base"] = {
+        "id": base.id,
+        "version": base.version,
+        "locked": base.locked,
+        "created_at": base.created_at.isoformat(),
+    }
+    result["other"] = {
+        "id": other.id,
+        "version": other.version,
+        "locked": other.locked,
+        "created_at": other.created_at.isoformat(),
+    }
+    audit.record(
+        db,
+        user,
+        "diff",
+        "report",
+        report_id,
+        {"other_id": other_id, "changed_sections": result["changed_sections"]},
+    )
+    db.commit()
+    return result
 
 
 @router.post("/reports/{report_id}/lock")
