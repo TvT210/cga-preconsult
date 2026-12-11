@@ -98,6 +98,18 @@ def _join(path: str, part: str) -> str:
     return f"{path}.{part}" if path else part
 
 
+def _same_scalar(before: Any, after: Any) -> bool:
+    """标量是否相同。
+
+    不能直接用 `==`：Python 里 `0 == False`、`1 == True` 都为真，而报告里
+    `total` 是数值、`abnormal` 是布尔，语义完全不同，混过去等于漏报一处变化。
+    所以先比类型，类型不同一律算变化。
+    """
+    if isinstance(before, bool) != isinstance(after, bool):
+        return False
+    return before == after
+
+
 def _walk(before: Any, after: Any, path: str, out: list[_Change], depth: int) -> None:
     """递归比较两个值，把差异写进 out。"""
     if depth > MAX_DEPTH:
@@ -120,7 +132,7 @@ def _walk(before: Any, after: Any, path: str, out: list[_Change], depth: int) ->
         _walk_list(before, after, path, out, depth)
         return
 
-    if before != after:
+    if not _same_scalar(before, after):
         out.append(_Change(path, "changed", before, after))
 
 
@@ -129,8 +141,15 @@ def _walk_list(before: list, after: list, path: str, out: list[_Change], depth: 
     before_ids = [_identity_of(item) for item in before]
     after_ids = [_identity_of(item) for item in after]
 
-    # 两侧都能拿到身份键 → 按身份对齐，不受顺序变化影响
-    if all(value is not None for value in before_ids) and all(value is not None for value in after_ids):
+    # 身份键齐全**且不重复**才按键对齐。
+    # 重复时用 dict 装会静默覆盖——两条同为 B.1 的记录只剩后一条，丢掉的差异
+    # 会让读的人以为「这一项没变」。宁可退回位置对齐把两条都报出来，也不能少报。
+    keys_unique = len(set(before_ids)) == len(before_ids) and len(set(after_ids)) == len(after_ids)
+    if (
+        keys_unique
+        and all(value is not None for value in before_ids)
+        and all(value is not None for value in after_ids)
+    ):
         before_map = dict(zip(before_ids, before))
         after_map = dict(zip(after_ids, after))
         for key in before_map:
@@ -144,7 +163,7 @@ def _walk_list(before: list, after: list, path: str, out: list[_Change], depth: 
                 out.append(_Change(f"{path}[{key}]", "added", None, after_map[key]))
         return
 
-    # 身份键拿不全 → 按位置对齐，同一位置递归
+    # 身份键拿不全或有重复 → 按位置对齐，同一位置递归
     common = min(len(before), len(after))
     for index in range(common):
         _walk(before[index], after[index], f"{path}[{index}]", out, depth + 1)

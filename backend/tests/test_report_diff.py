@@ -198,6 +198,41 @@ def test_section_order_follows_report_template():
     assert keys.index("scale_results") < keys.index("positive_list") < keys.index("mdt_opinions")
 
 
+def test_duplicate_identity_key_falls_back_to_position():
+    """身份键重复时必须退回位置对齐，不能静默丢数据。
+
+    审核时发现：按键对齐用 dict 装，两条同为 B.1 的记录只剩后一条，
+    丢掉的差异会让人以为「这一项没变」。宁可多报，也不能少报。
+    当前报告数据不会产生重复键（`_latest_scores` 按 scale_code 去重），
+    但接口对外，模板一改就可能踩到。
+    """
+    left = _sections(
+        scale_results=[
+            {"scale_code": "B.1", "total": 45.0},
+            {"scale_code": "B.1", "total": 50.0},
+        ]
+    )
+    right = _sections(scale_results=[{"scale_code": "B.1", "total": 60.0}])
+    result = diff_sections(left, right)
+    paths = {item["path"]: item["kind"] for item in result["sections"][2]["changes"]}
+    # 按位置对齐：第 0 项变了，第 1 项没了——两条都要报出来
+    assert paths["scale_results[0].total"] == "changed"
+    assert paths["scale_results[1]"] == "removed"
+    assert result["summary"]["removed"] == 1
+
+
+def test_bool_and_number_not_confused():
+    """`0` 与 `False` 语义不同，不能因为 `0 == False` 就当成没变。
+
+    报告里 `total` 是数值、`abnormal` 是布尔，类型不同就是变了。
+    """
+    assert diff_sections({"x": 0}, {"x": False})["changed"] is True
+    assert diff_sections({"x": 1}, {"x": True})["changed"] is True
+    # 同类型同值仍然不算变化
+    assert diff_sections({"x": 0}, {"x": 0})["changed"] is False
+    assert diff_sections({"x": True}, {"x": True})["changed"] is False
+
+
 def test_none_sections_treated_as_empty():
     result = diff_sections(None, _sections())
     assert result["changed"] is True
