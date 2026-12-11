@@ -639,6 +639,54 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
                                     "focus_items": [], "status": "planned" } ], "trend": [] } } }
 ```
 
+### GET `/reports/{id}/diff/{other_id}` ✅ ｜ CA-20261211-01
+按章节比对同一患者的两份报告，输出「哪一章变了、变前变后是什么」。`{id}` 是基准（变前），`{other_id}` 是对照（变后）。
+
+- 查询参数 `include_volatile`（默认 `false`）：为真时把生成时刻、报告编号这类每份必然不同的字段也算进差异。默认排除，否则每次对比都会被它们刷屏。
+- 两份报告必须属于同一患者，跨患者 → 400；任一份不存在 → 404。
+- 越权校验对**两份都做**，只校验基准会被对照报告绕过。
+- 只读：不改报告、不改锁状态，写一条 `action=diff` 的审计。
+
+```json
+{ "changed": true,
+  "changed_sections": ["scale_results"],
+  "unchanged_sections": ["basic", "history", "dimension_summary", "positive_list",
+                          "ai_supplement", "disease_match", "interventions",
+                          "mdt_opinions", "followup_plan", "archive"],
+  "sections": [
+    { "key": "basic", "label": "基本信息", "status": "unchanged", "changes": [] },
+    { "key": "scale_results", "label": "量表评估结果", "status": "changed",
+      "changes": [
+        { "path": "scale_results[B.1].total", "kind": "changed", "before": 45.0, "after": 60.0 },
+        { "path": "scale_results[B.1].level", "kind": "changed", "before": "中度依赖", "after": "轻度依赖" },
+        { "path": "scale_results[B.2]", "kind": "added", "before": null,
+          "after": { "scale_code": "B.2", "total": 10.0, "level": "正常" } }
+      ] } ],
+  "summary": { "added": 1, "removed": 0, "changed": 2 },
+  "base":  { "id": 3, "version": 1, "locked": true,  "created_at": "…" },
+  "other": { "id": 5, "version": 2, "locked": false, "created_at": "…" } }
+```
+
+字段说明：
+
+| 字段 | 说明 |
+| --- | --- |
+| `changed` | 排除生成时刻字段后是否真有差异 |
+| `changed_sections` / `unchanged_sections` | 有差异 / 无差异的章节 key，按报告章节顺序排列 |
+| `sections[].status` | `changed`（两侧都有且有差异）/ `added`（只有对照侧有）/ `removed`（只有基准侧有）/ `unchanged` |
+| `sections[].changes[].kind` | `added` / `removed` / `changed` |
+| `sections[].changes[].path` | 差异位置。字典用 `.`、列表项用 `[身份键]` 或 `[下标]`，例如 `scale_results[B.1].total`、`disease_match.candidates[I21].match_score` |
+
+比对规则：
+
+1. **标量**不等即 `changed`，给出变前变后。
+2. **列表**项是字典且带 `scale_code` / `disease_code` / `id` / `code` / `key` 之一时，按该键**对齐**（顺序变化不算差异）；否则按位置对齐。
+3. **字典**逐键递归，只在一侧出现的键记为 `added` / `removed`。
+4. 章节顺序与中文名取自 `docs/structured/report-templates/professional_v1.json` 的 `toc`；模板新增章节时不会被丢，按出现顺序补在末尾。
+5. 默认排除的路径：`basic.assessment_time`、`basic.report_code`、`basic.report_version`、`archive.generated_at`、`archive.report_code`、`archive.report_version`。
+
+本端点只做差异，不做判断：不评价哪个版本更准、不推断变化原因、不合并两份报告。
+
 ### POST `/reports/{id}/lock` ✅（staff+）
 归档锁定；已锁定再调用 → 409。修改需新建版本。
 
