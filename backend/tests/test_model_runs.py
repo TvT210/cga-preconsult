@@ -96,16 +96,22 @@ def test_normal_runs_report_zero_empty_and_degraded():
     group = _group(_summarize())
 
     assert group["total"] == 3
-    assert group["empty_reply_count"] == 0
+    assert group["blank_reply_count"] == 0
     assert group["degraded_count"] == 0
     assert group["error_count"] == 0
-    assert group["empty_reply_rate"] == 0.0
+    assert group["blank_reply_rate"] == 0.0
     assert group["degraded_rate"] == 0.0
     assert group["latency_sample_size"] == 3
 
 
-def test_empty_reply_counted_when_reply_is_blank():
-    """模型返回空串或只有空白都算空回复——这是 B-7 要盯的首要问题。"""
+def test_blank_reply_counted_when_reply_is_blank():
+    """落进快照的模型输出是空串或纯空白 → 计入裸空回复。
+
+    注意这测的是「模型返回空内容且没被兜底覆盖」。真实代码里模型空回复会被
+    `LLMEmptyResponse` 兜底成 `FALLBACK_REPEAT`，快照里的 `reply` 是兜底话术，
+    所以这个数在生产环境里恒为 0——真正的空回复规模要看 `degraded_count`。
+    这里直接构造未兜底的快照，验的是判定逻辑本身。
+    """
     _clear()
     _add(output={"reply": "正常回复"})
     _add(output={"reply": ""})
@@ -113,17 +119,89 @@ def test_empty_reply_counted_when_reply_is_blank():
     group = _group(_summarize())
 
     assert group["total"] == 3
-    assert group["empty_reply_count"] == 2
-    assert group["empty_reply_rate"] == round(2 / 3, 4)
+    assert group["blank_reply_count"] == 2
+    assert group["blank_reply_measurable"] == 3
+    assert group["blank_reply_rate"] == round(2 / 3, 4)
     # 空回复不是降级：模型说话了，只是内容为空
     assert group["degraded_count"] == 0
 
 
-def test_empty_list_fields_are_not_empty_reply():
+def test_match_review_snapshot_is_not_measurable():
+    """匹配复核的快照测不出空回复，比率必须是 `null` 而不是 0。
+
+    `ai_review.py` 写的是 `review.to_dict()`，不含 `reply` / `raw_output`。
+    报 0 会让人以为「复核任务没有空回复」，实际是压根没测。
+    """
+    _clear()
+    task = "match_ai_review"
+    db = SessionLocal()
+    try:
+        db.query(ModelRun).filter(ModelRun.task == task).delete()
+        db.add(
+            ModelRun(
+                task=task,
+                model="mock",
+                prompt_version="0.1.0",
+                latency_ms=10,
+                output_snapshot={
+                    "rerank": [],
+                    "follow_ups": [],
+                    "explanations": {},
+                    "disagreements": [],
+                    "model": "mock",
+                    "prompt_version": "0.1.0",
+                    "latency_ms": 10,
+                    "notice": "AI 复核意见仅供参考，不构成诊断，请以医师判断为准。",
+                },
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    group = _group(_summarize(), task)
+    assert group["total"] == 1
+    assert group["blank_reply_measurable"] == 0, "这个快照形态测不出空回复"
+    assert group["blank_reply_rate"] is None, "测不到要报 null，不能报 0"
+    assert group["blank_reply_count"] == 0
+
+
+def test_blank_reply_rate_denominator_excludes_unmeasurable():
+    """分母是可测样本数，不是 total——否则测不到的样本会把比率拉低。"""
+    _clear()
+    task = "mixed_task_观测"
+    db = SessionLocal()
+    try:
+        db.query(ModelRun).filter(ModelRun.task == task).delete()
+        # 2 条可测（其中 1 条空回复）+ 3 条不可测（无 reply 字段）
+        for output in ({"reply": "正常"}, {"reply": ""}):
+            db.add(ModelRun(task=task, model="m", prompt_version="0.1", latency_ms=1, output_snapshot=output))
+        for _ in range(3):
+            db.add(
+                ModelRun(
+                    task=task,
+                    model="m",
+                    prompt_version="0.1",
+                    latency_ms=1,
+                    output_snapshot={"rerank": [], "notice": "无输出字段"},
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    group = _group(_summarize(), task)
+    assert group["total"] == 5
+    assert group["blank_reply_measurable"] == 2
+    assert group["blank_reply_count"] == 1
+    assert group["blank_reply_rate"] == 0.5, "分母该是 2 而不是 5"
+
+
+def test_empty_list_fields_are_not_blank_reply():
     """`rerank: []`、`follow_ups: []` 是模型正常输出的一部分，不算空回复。
 
-    复核任务返回的快照里这两个字段常年为空数组，若按「整个快照没内容」判断，
-    会把所有正常复核都报成空回复。
+    只有快照里带了 `raw_output` 这类承载模型输出的字段才算可测；
+    单看列表字段为空会把所有正常复核误报成模型故障。
     """
     _clear()
     _add(
@@ -131,7 +209,8 @@ def test_empty_list_fields_are_not_empty_reply():
         output={"rerank": [], "follow_ups": [], "explanations": {}, "raw_output": '{"rerank":[]}'},
     )
     group = _group(_summarize())
-    assert group["empty_reply_count"] == 0, "列表字段为空不代表模型没说话"
+    assert group["blank_reply_count"] == 0, "列表字段为空不代表模型没说话"
+    assert group["blank_reply_measurable"] == 1, "有 raw_output 就算可测"
 
 
 def test_degraded_counted_by_model_error():
@@ -297,11 +376,11 @@ def test_non_dict_snapshot_does_not_crash():
 
     group = _group(_summarize())
     assert group["total"] == 1
-    assert group["empty_reply_count"] == 0
+    assert group["blank_reply_count"] == 0
     assert group["degraded_count"] == 0
 
 
-def test_overall_sums_across_tasks():
+def test_weighted_sums_across_tasks():
     _clear()
     other = "test_task_观测二"
     _add(output={"reply": "正常"})
@@ -309,10 +388,25 @@ def test_overall_sums_across_tasks():
     _add(task=other, output={"reply": "正常"})
 
     result = _summarize()
-    overall = result["overall"]
-    assert overall["total"] >= 3
-    assert overall["error_count"] >= 1
-    assert overall["empty_reply_count"] >= 1
+    weighted = result["weighted"]
+    assert weighted["total"] >= 3
+    assert weighted["error_count"] >= 1
+    assert weighted["blank_reply_count"] >= 1
+
+
+def test_weighted_is_not_presented_as_overall_health():
+    """`weighted` 必须自带说明：它是按调用量加权，会被大流量任务支配。
+
+    名字叫 overall 会让人以为它代表「整体健康度」，但各任务样本数可以差两个数量级——
+    dialogue 打满 500 条、match_ai_review 只有 3 条时，合计比率几乎完全由 dialogue 决定。
+    """
+    _clear()
+    _add()
+    result = _summarize()
+    assert "overall" not in result, "overall 这个名字会误导人"
+    assert "weighted" in result
+    assert "按调用量加权" in result["weighted"]["note"]
+    assert "tasks[]" in result["weighted"]["note"]
 
 
 def test_summary_never_exposes_snapshots():
@@ -329,7 +423,7 @@ def test_empty_table_returns_zero_tasks():
     _clear()
     result = _summarize()
     assert isinstance(result["tasks"], list)
-    assert "overall" in result
+    assert "weighted" in result
     assert result["sample_limit"] == SAMPLE_LIMIT
 
 
@@ -367,7 +461,7 @@ def test_endpoint_returns_aggregates():
     assert response.status_code == 200, response.text
 
     data = response.json()["data"]
-    assert "tasks" in data and "overall" in data
+    assert "tasks" in data and "weighted" in data
     assert data["sample_limit"] == SAMPLE_LIMIT
     assert "generated_at" in data
 
@@ -399,9 +493,9 @@ def test_endpoint_is_read_only_and_writes_audit():
     _add()
     headers = _auth(_login("admin", "admin12345")["token"])
 
-    before = client.get("/api/v1/admin/model-runs", headers=headers).json()["data"]["overall"]["total"]
+    before = client.get("/api/v1/admin/model-runs", headers=headers).json()["data"]["weighted"]["total"]
     client.get("/api/v1/admin/model-runs?limit=10", headers=headers)
-    after = client.get("/api/v1/admin/model-runs", headers=headers).json()["data"]["overall"]["total"]
+    after = client.get("/api/v1/admin/model-runs", headers=headers).json()["data"]["weighted"]["total"]
     assert before == after, "查询不得改动 model_runs"
 
     logs = client.get("/api/v1/admin/audit-logs?action=view", headers=headers)
