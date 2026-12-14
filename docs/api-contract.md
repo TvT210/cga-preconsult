@@ -1086,6 +1086,83 @@ CI 会以 `--strict` 校验，漏写即红灯。**
 ### GET `/admin/prompt-templates` ✅ → 裸数组
 元素：`{ id, code, name, version, content, active, created_at }`
 
+### GET `/admin/model-runs?limit=500` ✅ ｜ CA-20261214-01
+模型调用健康度（B-7）。`model_runs` 表由 `services/ai_review.py` 与 `services/dialogue.py` 写入，本端点是其**唯一读取方**——数据一直在涨，没有接口读它就没人看得见「模型空回复了」「降级了」。
+
+- 查询参数 `limit`（默认 `500`）：每个任务参与统计的最近调用条数上限。`0` 与负数钳到 1，超过 `500` 钳到 `500`——`model_runs` 只增不减，不设上限会让分位计算随数据量线性变慢。
+- 权限：admin。**不含调用快照**：`input_snapshot` / `output_snapshot` 里是老人原话、症状证据与模型意见，属患者数据，本端点只给聚合数字。要看某一次调用具体发生了什么，去查对应业务表（`match_ai_reviews` / `dialogue_turns`）。
+- 只读：不写 `model_runs`，写一条 `action=view`、`target_type=model_runs` 的审计。
+
+```json
+{
+  "tasks": [
+    { "task": "dialogue", "label": "预问诊对话",
+      "total": 120, "latency_sample_size": 118,
+      "error_count": 3,
+      "blank_reply_count": 0, "blank_reply_measurable": 120, "blank_reply_rate": 0.0,
+      "degraded_count": 8, "degraded_rate": 0.0667,
+      "p50_ms": 2100, "p95_ms": 4800, "max_ms": 9200,
+      "by_model": { "mock-deterministic-v1": 120 },
+      "by_prompt_version": { "0.1.0-draft": 100, "0.2.0-draft": 20 },
+      "latest_at": "2026-12-14T10:20:00" },
+    { "task": "match_ai_review", "label": "匹配 AI 复核",
+      "total": 30, "latency_sample_size": 30,
+      "error_count": 0,
+      "blank_reply_count": 0, "blank_reply_measurable": 0, "blank_reply_rate": null,
+      "degraded_count": 1, "degraded_rate": 0.0333,
+      "p50_ms": 6100, "p95_ms": 18000, "max_ms": 26000,
+      "by_model": { "mock-deterministic-v1": 30 },
+      "by_prompt_version": { "0.1.0-draft": 30 },
+      "latest_at": "2026-12-14T09:10:00" }
+  ],
+  "weighted": { "total": 150, "error_count": 3,
+                "blank_reply_count": 0, "blank_reply_measurable": 120, "blank_reply_rate": 0.0,
+                "degraded_count": 9, "degraded_rate": 0.06,
+                "note": "跨任务按调用量加权，会被大流量任务支配。判断哪个任务出问题要看 tasks[]，不要只看这里。" },
+  "sample_limit": 500,
+  "note": "只给聚合数字，不含调用快照…",
+  "generated_at": "2026-12-14T13:49:14"
+}
+```
+
+字段说明：
+
+| 字段 | 说明 |
+| --- | --- |
+| `tasks[].label` | 任务中文名。`dialogue`=预问诊对话、`match_ai_review`=匹配 AI 复核、`periodic_assessment`=周期补充评估；未登记的任务回落为 task 原文 |
+| `tasks[].total` | 该任务参与统计的调用次数（≤ `sample_limit`） |
+| `tasks[].latency_sample_size` | 参与耗时分位计算的样本数。**与 `total` 不一定相等**：降级调用没真正调模型，耗时记 0，不参与分位 |
+| `tasks[].error_count` | 模型异常次数。**只认 `output_snapshot.model_error`** |
+| `tasks[].blank_reply_count` | 裸空回复次数。判据是 `reply` 或 `raw_output` 为空串/纯空白。**见下方「为什么这个数恒为 0」** |
+| `tasks[].blank_reply_measurable` | 该任务里能判断出空回复的样本数。快照不含模型输出字段的任务为 0 |
+| `tasks[].blank_reply_rate` | `blank_reply_count / blank_reply_measurable`。分母**不是** `total`；不可测时为 `null`，前端须按「暂无数据」渲染，不得当作 0 |
+| `tasks[].degraded_count` / `degraded_rate` | 降级次数与比率。降级 = 这次调用没拿到模型自己的结论，走了兜底逻辑 |
+| `tasks[].p50_ms` / `p95_ms` / `max_ms` | 耗时分位，最近秩法取真实样本值 |
+| `tasks[].by_model` / `by_prompt_version` | 按模型与提示词版本的调用次数分布。空值记为 `"未记录"` |
+| `weighted` | 跨任务**按调用量加权**的合计，不是「整体健康度」。判断哪个任务出问题要看 `tasks[]` |
+
+口径说明：
+
+1. **降级与空回复分开计，不合并成「失败率」**。两者处置不同：空回复要调提示词或换模型（模型质量问题），降级是设计内的兜底（网络抖动、鉴权失败都走这条，基础设施问题）。合成一个数会把两类问题搅在一起。
+2. **`interrupted` 算降级但不算 `error_count`**。老人嫌慢自己关掉页面，走了兜底但模型本身没故障；算进故障率会让运维去查一个不存在的模型问题。
+3. **空回复只看承载模型输出的字段**（`reply` / `raw_output`）。复核快照里 `rerank: []`、`follow_ups: []` 是模型正常输出的一部分，按「整个快照没内容」判断会把所有正常复核误报成空回复。
+4. **降级标记不按 task 名分支**，认 `model_error` / `interrupted` 键与 `notice` 里的「AI 复核未完成」字样。task 名是写入方自填的字符串，改一个字就会让判定静默失效，症状是降级率永远为 0——这种失效没人会发现。
+
+### 为什么 `blank_reply_count` 恒为 0
+
+**这个字段测的不是「模型空回复的比例」。** 查证过程：
+
+- `dialogue` 里模型返回空串会抛 `LLMEmptyResponse`，被兜底成 `FALLBACK_REPEAT`；写进快照的 `reply` 是**兜底话术**，不是空的。所以最典型的空回复只会出现在 `degraded_count` 里。
+- `match_ai_review` 的快照走 `review.to_dict()`，只含 `rerank` / `follow_ups` / `explanations` / `disagreements` / `model` / `prompt_version` / `latency_ms` / `notice`——既没有 `reply` 也没有 `raw_output`（后者在 `db.refresh` 之后才赋值，不进快照）。所以它**测不出**空回复，`blank_reply_measurable` 为 0、`blank_reply_rate` 为 `null`。
+
+字段名从 `empty_reply_*` 改成 `blank_reply_*`、分母从 `total` 改成 `blank_reply_measurable`，就是为了不让人把「恒为 0」读成「一切正常」。**想看真实的空回复规模，看 `degraded_count` 里带 `model_error` 的那一部分**（`error_count`）。
+
+### `weighted` 不是整体健康度
+
+各任务样本数可以差两个数量级。`dialogue` 打满 500 条而 `match_ai_review` 只有 3 条时，`weighted` 的比率几乎完全由 `dialogue` 决定，读起来像「整体一半在空回复」，实际是另一个任务根本没有样本。所以它自带 `note` 说明口径，且不叫 `overall`。
+
+前端按 `null` 渲染「暂无数据」，不得当作 0（`total` 为 0 时各比率返回 `null`）。
+
 ---
 
 ## 11.9 终端接入与实时通道
