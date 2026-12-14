@@ -12,7 +12,7 @@ from app.core.deps import ROLE_ADMIN, get_current_user, require_roles
 from app.core.security import hash_password
 from app.db.base import get_db
 from app.db.models import AuditLog, PromptTemplate, User
-from app.services import audit
+from app.services import audit, model_runs
 from app.services.audit import quality_metrics
 
 
@@ -99,6 +99,23 @@ def list_audit_logs(
 @router.get("/admin/quality-metrics")
 def get_quality_metrics(user: User = Depends(require_roles(ROLE_ADMIN)), db: Session = Depends(get_db)):
     return quality_metrics(db)
+
+
+@router.get("/admin/model-runs")
+def get_model_run_metrics(
+    limit: int = 500,
+    user: User = Depends(require_roles(ROLE_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    """模型调用健康度（B-7）。
+
+    只读、只给聚合数字：`model_runs` 的快照里是老人原话与症状证据，
+    不随指标一起返回。写一条 `action=view` 的审计——谁看过模型健康度要留痕。
+    """
+    result = model_runs.summarize(db, limit=limit)
+    audit.record(db, user, "view", "model_runs", "", {"limit": result["sample_limit"]})
+    db.commit()
+    return result
 
 
 @router.get("/admin/stats/overview")

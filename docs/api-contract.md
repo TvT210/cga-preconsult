@@ -1086,6 +1086,57 @@ CI 会以 `--strict` 校验，漏写即红灯。**
 ### GET `/admin/prompt-templates` ✅ → 裸数组
 元素：`{ id, code, name, version, content, active, created_at }`
 
+### GET `/admin/model-runs?limit=500` ✅ ｜ CA-20261214-01
+模型调用健康度（B-7）。`model_runs` 表由 `services/ai_review.py` 与 `services/dialogue.py` 写入，本端点是其**唯一读取方**——数据一直在涨，没有接口读它就没人看得见「模型空回复了」「降级了」。
+
+- 查询参数 `limit`（默认 `500`）：每个任务参与统计的最近调用条数上限。`0` 与负数钳到 1，超过 `500` 钳到 `500`——`model_runs` 只增不减，不设上限会让分位计算随数据量线性变慢。
+- 权限：admin。**不含调用快照**：`input_snapshot` / `output_snapshot` 里是老人原话、症状证据与模型意见，属患者数据，本端点只给聚合数字。要看某一次调用具体发生了什么，去查对应业务表（`match_ai_reviews` / `dialogue_turns`）。
+- 只读：不写 `model_runs`，写一条 `action=view`、`target_type=model_runs` 的审计。
+
+```json
+{
+  "tasks": [
+    { "task": "dialogue", "label": "预问诊对话",
+      "total": 120, "latency_sample_size": 118,
+      "error_count": 3,
+      "empty_reply_count": 5, "empty_reply_rate": 0.0417,
+      "degraded_count": 8, "degraded_rate": 0.0667,
+      "p50_ms": 2100, "p95_ms": 4800, "max_ms": 9200,
+      "by_model": { "mock-deterministic-v1": 120 },
+      "by_prompt_version": { "0.1.0-draft": 100, "0.2.0-draft": 20 },
+      "latest_at": "2026-12-14T10:20:00" }
+  ],
+  "overall": { "total": 150, "error_count": 3, "empty_reply_count": 6,
+               "empty_reply_rate": 0.04, "degraded_count": 9, "degraded_rate": 0.06 },
+  "sample_limit": 500,
+  "note": "只给聚合数字，不含调用快照…",
+  "generated_at": "2026-12-14T13:49:14"
+}
+```
+
+字段说明：
+
+| 字段 | 说明 |
+| --- | --- |
+| `tasks[].label` | 任务中文名。`dialogue`=预问诊对话、`match_ai_review`=匹配 AI 复核、`periodic_assessment`=周期补充评估；未登记的任务回落为 task 原文 |
+| `tasks[].total` | 该任务参与统计的调用次数（≤ `sample_limit`） |
+| `tasks[].latency_sample_size` | 参与耗时分位计算的样本数。**与 `total` 不一定相等**：降级调用没真正调模型，耗时记 0，不参与分位 |
+| `tasks[].error_count` | 模型异常次数。**只认 `output_snapshot.model_error`** |
+| `tasks[].empty_reply_count` / `empty_reply_rate` | 空回复次数与比率。判据是 `reply` 或 `raw_output` 为空串/纯空白 |
+| `tasks[].degraded_count` / `degraded_rate` | 降级次数与比率。降级 = 这次调用没拿到模型自己的结论，走了兜底逻辑 |
+| `tasks[].p50_ms` / `p95_ms` / `max_ms` | 耗时分位，最近秩法取真实样本值 |
+| `tasks[].by_model` / `by_prompt_version` | 按模型与提示词版本的调用次数分布。空值记为 `"未记录"` |
+| `overall` | 跨任务合计。`total` 为各任务 `total` 之和 |
+
+口径说明（这两处最容易算错）：
+
+1. **降级与空回复分开计，不合并成「失败率」**。两者处置不同：空回复要调提示词或换模型（模型质量问题），降级是设计内的兜底（网络抖动、鉴权失败都走这条，基础设施问题）。合成一个数会把两类问题搅在一起。
+2. **`interrupted` 算降级但不算 `error_count`**。老人嫌慢自己关掉页面，走了兜底但模型本身没故障；算进故障率会让运维去查一个不存在的模型问题。
+3. **空回复只看承载模型输出的字段**（`reply` / `raw_output`）。复核快照里 `rerank: []`、`follow_ups: []` 是模型正常输出的一部分，按「整个快照没内容」判断会把所有正常复核误报成空回复。
+4. **降级标记不按 task 名分支**，认 `model_error` / `interrupted` 键与 `notice` 里的「AI 复核未完成」字样。task 名是写入方自填的字符串，改一个字就会让判定静默失效，症状是降级率永远为 0——这种失效没人会发现。
+
+前端按 `null` 渲染「暂无数据」，不得当作 0（`total` 为 0 时各比率返回 `null`）。
+
 ---
 
 ## 11.9 终端接入与实时通道
