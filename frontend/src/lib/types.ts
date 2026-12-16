@@ -326,6 +326,11 @@ export interface AssessmentAnswer {
   skip_reason?: string;
   /** 单题停留时长（毫秒，A-15 展示用）；旧数据为 null，表示没测到 */
   duration_ms?: number | null;
+  /** 本题净停留中扣除的朗读 / 切后台时长（毫秒，A-17）；未测到为 null */
+  speaking_ms?: number | null;
+  hidden_ms?: number | null;
+  /** 是否秒答（A-17，后端按当前量表阈值判定，含 A-16 分档）；跳过题恒为 false */
+  fast?: boolean;
 }
 
 export interface AssessmentSession {
@@ -949,6 +954,11 @@ export interface QualityMetrics {
   /** 误报率（由「标记误报」喂养） */
   false_alert_rate?: number | null;
   false_alert_samples?: number;
+  /* 老人求助闭环（A-20） */
+  assistance_requests?: number | null;
+  assistance_pending_count?: number | null;
+  assistance_response_rate?: number | null;
+  assistance_response_avg_seconds?: number | null;
   /* 匹配效果 */
   match_accuracy?: number | null;
   match_recall?: number | null;

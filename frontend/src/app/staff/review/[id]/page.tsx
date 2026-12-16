@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { assessmentStatusLabel, formatDateTime } from "@/lib/format";
-import { formatDuration } from "@/lib/answerDuration";
+import { formatDuration, formatPauseBreakdown } from "@/lib/answerDuration";
 import {
   answerSourceLabel,
   normalizeSource,
@@ -118,6 +118,12 @@ export default function StaffReviewPage() {
   const [answerSources, setAnswerSources] = useState<Record<string, AnswerSource>>({});
   /** 逐题停留时长（A-15）：复核时看「哪一题是点过去的」，没有实测的历史数据不显示 */
   const [answerDurations, setAnswerDurations] = useState<Record<string, number>>({});
+  /** 逐题暂停扣除明细（A-17）：朗读 / 切后台各扣了多少 */
+  const [answerPauses, setAnswerPauses] = useState<
+    Record<string, { speaking: number; hidden: number }>
+  >({});
+  /** 后端按当前量表阈值判定的秒答题（A-17） */
+  const [answerFast, setAnswerFast] = useState<Record<string, boolean>>({});
   const [comment, setComment] = useState("");
   const [activeCode, setActiveCode] = useState<string | null>(null);
   /** 复核前的判读结果，用于改分前后对比 */
@@ -184,6 +190,9 @@ export default function StaffReviewPage() {
       const sources: Record<string, AnswerSource> = {};
       // 逐题停留时长（A-15）：与质量画像同一份实测数据
       const durations: Record<string, number> = {};
+      // 暂停明细与秒答标记（A-17）：后端按当前量表阈值判，不在前端另算一套
+      const pauses: Record<string, { speaking: number; hidden: number }> = {};
+      const fastItems: Record<string, boolean> = {};
       (detail.answers ?? []).forEach((answer: AssessmentAnswer) => {
         if (!answer?.question_code) return;
         answers[answer.question_code] = answer.value ?? null;
@@ -197,12 +206,21 @@ export default function StaffReviewPage() {
         if (typeof answer.duration_ms === "number") {
           durations[answer.question_code] = answer.duration_ms;
         }
+        if ((answer.speaking_ms ?? 0) > 0 || (answer.hidden_ms ?? 0) > 0) {
+          pauses[answer.question_code] = {
+            speaking: answer.speaking_ms ?? 0,
+            hidden: answer.hidden_ms ?? 0,
+          };
+        }
+        if (answer.fast === true) fastItems[answer.question_code] = true;
       });
       setOriginal(answers);
       setOriginalScores(scores);
       setMeasuredMap(measured);
       setAnswerSources(sources);
       setAnswerDurations(durations);
+      setAnswerPauses(pauses);
+      setAnswerFast(fastItems);
       setEdited(answers);
       setActiveCode((prev) => prev ?? questionList[0]?.code ?? null);
     } catch (err) {
@@ -315,6 +333,10 @@ export default function StaffReviewPage() {
 
   const activeQuestion =
     questions.find((question) => question.code === activeCode) ?? questions[0] ?? null;
+  const activePause = activeQuestion ? answerPauses[activeQuestion.code] : undefined;
+  const activePauseText = activePause
+    ? formatPauseBreakdown(activePause.speaking, activePause.hidden)
+    : "";
 
   const dispatched: DispatchedTask[] = session.dispatched ?? [];
   // 题库里定义了、但本次没有派发成功（被环防护拦下、题库缺条目等）的分支，
@@ -645,6 +667,11 @@ export default function StaffReviewPage() {
                               <Badge variant="warning">已改</Badge>
                             </span>
                           ) : null}
+                          {answerFast[question.code] ? (
+                            <span className="ml-2">
+                              <Badge variant="warning">秒答</Badge>
+                            </span>
+                          ) : null}
                         </span>
                       </button>
                     </li>
@@ -684,6 +711,22 @@ export default function StaffReviewPage() {
                       title="本题在屏幕上停留的净时长，已扣除朗读与切到后台的时间"
                     >
                       用时 {formatDuration(answerDurations[activeQuestion.code])}
+                    </span>
+                  ) : null}
+                  {answerFast[activeQuestion.code] ? (
+                    <span
+                      className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-clin-xs text-amber-900"
+                      title="净用时低于当前量表的秒答阈值，建议先核对原话与作答来源"
+                    >
+                      秒答
+                    </span>
+                  ) : null}
+                  {activePauseText ? (
+                    <span
+                      className="text-clin-xs text-clin-fg-muted"
+                      title="这些时间在净用时里已被扣除，不计入作答时长"
+                    >
+                      {activePauseText}
                     </span>
                   ) : null}
                 </div>

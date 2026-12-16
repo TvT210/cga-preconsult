@@ -51,6 +51,9 @@ class AnswerRecord:
     # 单题停留时长（A-11 落库、A-15 展示）；旧数据为 None，表示「没测到」，
     # 不参与计分，只在复核页给一行「这题用了多久」。
     duration_ms: int | None = None
+    # 暂停明细（A-17）：净停留中扣除的朗读 / 切后台时长，未测到为 None。
+    speaking_ms: int | None = None
+    hidden_ms: int | None = None
 
     @property
     def present(self) -> bool:

@@ -12,11 +12,13 @@ from app.api import new_router, paginate
 from app.api import realtime
 
 router = new_router()
+from app.core.config import settings
 from app.core.deps import ROLE_ELDER, ensure_patient_access, get_current_user, require_staff
 from app.db.base import get_db
 from app.db.models import AssessmentAnswer, AssessmentScore, AssessmentSession, Patient, User
 from app.services import audit
 from app.services.answers import answer_records
+from app.services.collection_quality import thresholds_from_settings
 from app.services.branch_dispatch import (
     STATUS_SKIPPED,
     dispatch_branches,
@@ -117,6 +119,8 @@ def _session_payload(db: Session, session: AssessmentSession, include_questions:
     answers = _answer_records(db, session.id)
     next_question = _next_question(scale, answers)
     responder = _responder_of(session)
+    # 秒答标记用与质量校验同一套阈值（A-17），含按量表分档；前端不再自己判一次。
+    threshold = thresholds_from_settings(settings, session.scale_code)
     proxy_answered = sum(1 for record in answers.values() if record.answer_source == RESPONDER_PROXY)
     answered_total = sum(1 for record in answers.values() if record.present or record.skipped)
     last_activity = _last_activity_at(db, session)
@@ -164,6 +168,15 @@ def _session_payload(db: Session, session: AssessmentSession, include_questions:
                 # 单题停留时长（A-15）：复核时能看出「哪一题是点过去的」，
                 # 不必等到质量画像的平均值。历史数据为 None，前端显示「未记录」。
                 "duration_ms": record.duration_ms,
+                # 暂停明细（A-17）：朗读 / 切后台扣掉的时长；未测到为 None。
+                "speaking_ms": record.speaking_ms,
+                "hidden_ms": record.hidden_ms,
+                # 秒答标记（A-17）：净用时低于当前量表阈值（含分档）；跳过题不标。
+                "fast": bool(
+                    not record.skipped
+                    and record.duration_ms is not None
+                    and record.duration_ms < threshold.fast_item_seconds * 1000
+                ),
             }
             for code, record in answers.items()
         ],
@@ -514,6 +527,8 @@ def _apply_answer(
     answered_by: str,
     answer_source: str = "",
     duration_ms: int | None = None,
+    speaking_ms: int | None = None,
+    hidden_ms: int | None = None,
 ) -> AssessmentAnswer:
     scale = get_scale(db, session.scale_code) or {}
     table = _question_table(scale)
@@ -592,6 +607,11 @@ def _apply_answer(
     # duration_ms 是前端按题计的停留时长，两者分开存，质量校验用后者。
     if duration_ms is not None:
         answer.duration_ms = duration_ms
+    # 暂停明细（A-17）：重复提交不带该字段时保留原值，与 duration_ms 同规则。
+    if speaking_ms is not None:
+        answer.speaking_ms = speaking_ms
+    if hidden_ms is not None:
+        answer.hidden_ms = hidden_ms
 
     total = len(_questions(scale))
     db.flush()
@@ -632,6 +652,8 @@ def submit_answer(
         payload.get("answered_by", ""),
         payload.get("answer_source", ""),
         _duration_ms(payload.get("duration_ms")),
+        _duration_ms(payload.get("speaking_ms")),
+        _duration_ms(payload.get("hidden_ms")),
     )
     db.commit()
 
@@ -699,6 +721,12 @@ def skip_question(
     skipped_duration = _duration_ms(payload.get("duration_ms"))
     if skipped_duration is not None:
         answer.duration_ms = skipped_duration
+    skipped_speaking = _duration_ms(payload.get("speaking_ms"))
+    if skipped_speaking is not None:
+        answer.speaking_ms = skipped_speaking
+    skipped_hidden = _duration_ms(payload.get("hidden_ms"))
+    if skipped_hidden is not None:
+        answer.hidden_ms = skipped_hidden
     db.commit()
     return {
         "question_code": question_code,

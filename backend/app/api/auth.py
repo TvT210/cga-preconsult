@@ -12,6 +12,8 @@ from app.core.deps import get_current_user
 from app.core.security import create_access_token, verify_password
 from app.db.base import get_db
 from app.db.models import User
+from app.services import audit
+from app.services.elder_prefs import normalize_preferences
 
 
 def _public_user(user: User) -> dict:
@@ -41,3 +43,32 @@ def login(payload: dict, db: Session = Depends(get_db)):
 @router.get("/auth/me")
 def me(user: User = Depends(get_current_user)):
     return _public_user(user)
+
+
+@router.get("/auth/preferences")
+def get_preferences(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """当前账号的老人端显示偏好（A-18）。
+
+    `preferences` 为 null 表示从未在账号下保存过；前端此时沿用本机已有的值，
+    不把 null 当成「全部恢复默认」。
+    """
+    return {"preferences": normalize_preferences(user.preferences)}
+
+
+@router.put("/auth/preferences")
+def save_preferences(
+    payload: dict,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """保存老人端显示偏好，返回归一后的结果。"""
+    normalized = normalize_preferences(payload)
+    if normalized is None:
+        normalized = normalize_preferences({})
+    user.preferences = normalized
+    audit.record(db, user, "update", "user_preferences", user.id, {"preferences": normalized})
+    db.commit()
+    return {"preferences": normalized}

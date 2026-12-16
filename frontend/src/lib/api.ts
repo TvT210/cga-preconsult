@@ -472,9 +472,13 @@ async function aggregateQualityMetrics(): Promise<QualityMetricsResult> {
     alert_response_rate: ratio(handled, alerts.length),
     alert_escalation_rate: ratio(escalated, alerts.length),
     high_level_alert_ratio: ratio(triggered, alerts.length),
-    // 提醒列表未返回误报标记，降级模式无法计算
+    // 提醒列表未返回误报标记；求助请求列表未在降级路径拉取，统一标为不可得
     false_alert_rate: null,
     false_alert_samples: 0,
+    assistance_requests: null,
+    assistance_pending_count: null,
+    assistance_response_rate: null,
+    assistance_response_avg_seconds: null,
     match_accuracy: null,
     match_recall: null,
     top1_match_score_avg: mean(topScores),
@@ -488,7 +492,14 @@ async function aggregateQualityMetrics(): Promise<QualityMetricsResult> {
     note: "降级模式：由公开接口自行聚合，部分指标口径与管理员接口略有差异。",
   };
 
-  unavailable.push("scoring_consistency", "false_alert_rate");
+  unavailable.push(
+    "scoring_consistency",
+    "false_alert_rate",
+    "assistance_requests",
+    "assistance_pending_count",
+    "assistance_response_rate",
+    "assistance_response_avg_seconds",
+  );
 
   return {
     metrics,

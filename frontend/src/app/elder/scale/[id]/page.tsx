@@ -447,9 +447,14 @@ export default function ElderScalePage() {
         answer_source: proxyMode ? "proxy" : "self",
       };
       if (entry.measured !== undefined) body.measured = entry.measured;
-      // 单题停留时长：拍照留痕用，答得快不快看它，不看时间戳
-      const duration = timerRef.current.elapsed();
-      if (duration !== null) body.duration_ms = duration;
+      // 单题停留时长：拍照留痕用，答得快不快看它，不看时间戳。
+      // 暂停明细（A-17）一起上报：复核页要能显示「用时 X，扣除朗读 Y、切后台 Z」。
+      const spent = timerRef.current.breakdown();
+      if (spent.netMs !== null) {
+        body.duration_ms = spent.netMs;
+        if (spent.speakingMs > 0) body.speaking_ms = spent.speakingMs;
+        if (spent.hiddenMs > 0) body.hidden_ms = spent.hiddenMs;
+      }
       if (proxyMode) {
         body.proxy_flag = true;
         body.answered_by = proxyName.trim() || "家属";
@@ -630,13 +635,15 @@ export default function ElderScalePage() {
       }
       setBusy(true);
       try {
-        const spent = timerRef.current.elapsed();
+        const spent = timerRef.current.breakdown();
         await api.post(`/assessments/${session.id}/skip`, {
           question_code: currentQuestion.code,
           reason,
           answer_source: responder,
-          // 秒跳和想了一会儿才放弃，复核时是两种情形，跳过也留时长
-          ...(spent !== null ? { duration_ms: spent } : {}),
+          // 秒跳和想了一会儿才放弃，复核时是两种情形，跳过也留时长与暂停明细
+          ...(spent.netMs !== null ? { duration_ms: spent.netMs } : {}),
+          ...(spent.speakingMs > 0 ? { speaking_ms: spent.speakingMs } : {}),
+          ...(spent.hiddenMs > 0 ? { hidden_ms: spent.hiddenMs } : {}),
           ...(responder === "proxy"
             ? { proxy_flag: true, answered_by: proxyName.trim() }
             : {}),
