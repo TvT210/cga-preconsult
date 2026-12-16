@@ -531,7 +531,7 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 把一次评估的作答与判读明细落成可直接留档的结构化数据。返回 `schema / exported_at / exported_by / patient / session / score / items / integrity` 六（八）块：
 
 - `items`：**按问卷顺序**逐题一行，含 `question_code / text / plain_text / section_title / raw_value / value_label / measured / score / max_score / status / skip_reason / answer_source / answered_by / answered_at / duration_ms / duration_seconds`。未作答与已跳过的题**同样占行**（`status` 分别为 `unanswered` / `skipped`）——只导出已答题会让残缺评估看起来完整。`duration_*` 在未测到时为 `null`（A-11），不能用 0 代替。
-- `integrity`：自洽校验。`rule_consistent` 按规则类型核算（`sum` 比逐题得分合计、`count_positive` 比阳性条数）；`warnings` 列出缺项、跳过、代答、作答过快、未完成等风险；`passed` 表示「算术对得上且无缺口」，跳过与未作答都会使其为 `false`。
+- `integrity`：自洽校验。`rule_consistent` 按规则类型核算（`sum` 比逐题得分合计、`count_positive` 比阳性条数）；`warnings` 列出缺项、跳过、代答、作答过快、未完成等风险；`passed` 表示「算术对得上且无缺口」，跳过与未作答都会使其为 `false`。`pace.thresholds` 归档本次判定用的阈值（结构同 `GET /assessments/{session_id}/quality` 的 `thresholds`，含 `scale_code` / `overridden`，**CA-20261216-01**），`warnings` 里的「不足 X 秒」与它是同一套数。
 - `patient.id_card_masked` 只给脱敏值：证据包会被下载转发，不携带全量身份信息。
 - 权限同会话详情（老人仅限本人）。导出动作写审计日志（`action=export_evidence`）。
 
@@ -561,7 +561,8 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
     "average_source": "duration", "measured_items": 10, "excluded_gaps": 0, "pending": 0
   },
   "thresholds": { "fast_item_seconds": 1.0, "fast_average_seconds": 3.0, "straight_run_limit": 5,
-                  "proxy_ratio_limit": 0.8, "max_gap_seconds": 900.0, "source": "default" },
+                  "proxy_ratio_limit": 0.8, "max_gap_seconds": 900.0, "source": "default",
+                  "scale_code": "", "overridden": [] },
   "session": { "id": 12, "patient_id": 3, "scale_code": "B.1", "scale_name": "…", "status": "finished", "responder": "self" },
   "score": { "total": 72, "level": "…", "needs_manual_review": false }
 }
@@ -572,7 +573,8 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 - `metrics.total` 只统计**本次路径上适用**的题：分支不适用的题不算缺项（与证据包里「所有缺口都列出」的口径不同）。
 - `metrics.average_source`：`duration` 逐题实测时长 / `timestamp` 时间戳兜底 / `none` 无从计算。两种口径可信度不同，报告引用时须注明。`measured_items` 为测到时长的题数；`excluded_gaps` 为时间戳兜底时剔除的长间隔数（> `max_gap_seconds`，视为中途离开）。
 - `metrics.pending`：会话仍在 `in_progress` 时，**未轮到的题**不计入缺项，只在此计数；已结束的会话恒为 0，未答的题照常算缺项（A-12）。
-- `thresholds` 随结果返回，供前端与报告说明判定标准。`source` 为 `default`（代码默认值）或 `config`（`CGA_QUALITY_*` 或 `config.yaml` 覆盖过）。校准方法见 `docs/review/2026-12-02-A12质量阈值校准.md`。
+- `thresholds` 随结果返回，供前端与报告说明判定标准。`source` 为 `default`（代码默认值）、`config`（`CGA_QUALITY_*` 或 `config.yaml` 覆盖过）或 `scale`（按量表分档生效，**CA-20261216-01**）。校准方法见 `docs/review/2026-12-02-A12质量阈值校准.md`。
+- 按量表分档（**CA-20261216-01**，A-16）：`config.yaml` 的 `quality_scale_overrides` 以量表 code 为键，只写要改的字段；装配顺序为「代码默认值 → 全局配置 → 量表条目」。`scale_code` 为分档生效的量表 code（大写，未走分档时为空串），`overridden` 为条目里指定且生效的字段名列表（固定顺序，未走分档时为空数组）。条目里的未知字段或非法值会被逐个丢弃并退回全局值，不影响同一段里其余字段；量表条目全部无效时 `source` 退回 `default` / `config`，`scale_code` 为空串。
 - 本端点只读：不写库、不改会话状态与进度。
 
 ---

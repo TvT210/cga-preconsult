@@ -1094,7 +1094,12 @@ export interface QualityThresholds {
   straight_run_limit: number;
   proxy_ratio_limit: number;
   max_gap_seconds: number;
-  source: "default" | "config";
+  /** default 代码默认 / config 全局配置 / scale 量表分档（A-16） */
+  source: "default" | "config" | "scale";
+  /** 分档生效的量表 code（大写）；没走分档时为空串 */
+  scale_code: string;
+  /** 由量表分档条目指定的字段名；没走分档时为空数组 */
+  overridden: string[];
 }
 
 /** `GET /assessments/{id}/quality` 的返回 */

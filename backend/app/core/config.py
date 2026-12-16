@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     quality_proxy_ratio_limit: float = 0.8
     # 时间戳兜底时，超过该秒数的间隔视为中途离开，不计入平均。
     quality_max_gap_seconds: float = 900.0
+    # 按量表分档覆盖（A-16）。形如 {"B.9": {"straight_run_limit": 9}, ...}：
+    # 键是量表 code（大小写不敏感），值只写要改的字段，没写的沿用全局。
+    # 非法值在装配时逐个丢弃（见 collection_quality.normalize_scale_overrides），
+    # 这里不抛异常，写错一个字段不该挡住服务启动。
+    quality_scale_overrides: dict[str, dict[str, float]] = {}
 
     @property
     def data_path(self) -> Path:

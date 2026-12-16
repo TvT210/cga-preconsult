@@ -25,11 +25,17 @@ A 线负责采集与判读，判读的可信度取决于采集本身。量表总
 `source` 字段说明本次用的是默认值还是配置值，避免看到提示的人
 以为标准是拍脑袋定的。
 
+按量表分档（A-16 起）：不同量表的作答节奏差得很远——B.9 居家环境筛查表
+14 题全是「是/否」，连选「否」是常态；B.14 / B.17 只有 1 题，「连续几题」
+根本无从谈起。全局一套阈值做不到两头合适，所以 `config.yaml` 的
+`quality_scale_overrides` 可以按量表 code 只覆盖要改的字段，
+装配顺序是「默认值 → 全局配置 → 量表条目」，命中分档时 `source=scale`。
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass
 
 # 默认阈值。改这里会改变全系统的判定口径，因此运行期请优先用配置覆盖。
@@ -72,8 +78,12 @@ class Thresholds:
     straight_run_limit: int = STRAIGHT_RUN_LIMIT
     proxy_ratio_limit: float = PROXY_RATIO_LIMIT
     max_gap_seconds: float = MAX_GAP_SECONDS
-    # default / config，随结果回传，说明这套数字从哪来。
+    # default / config / scale，随结果回传，说明这套数字从哪来。
     source: str = "default"
+    # 分档生效的量表 code（大写）；没走分档时为空串（A-16）。
+    scale_code: str = ""
+    # 由量表分档条目指定的字段，按固定顺序；没走分档时为空元组（A-16）。
+    overridden: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         return {
@@ -83,17 +93,98 @@ class Thresholds:
             "proxy_ratio_limit": self.proxy_ratio_limit,
             "max_gap_seconds": self.max_gap_seconds,
             "source": self.source,
+            "scale_code": self.scale_code,
+            "overridden": list(self.overridden),
         }
 
 
 DEFAULT_THRESHOLDS = Thresholds()
 
+# 量表分档能覆盖的字段（A-16）。顺序固定：`overridden` 与归一化输出都按它排，
+# 这样同一条配置不管写在前还是在后，回传的字段顺序都一样。
+OVERRIDABLE_FIELDS = (
+    "fast_item_seconds",
+    "fast_average_seconds",
+    "straight_run_limit",
+    "proxy_ratio_limit",
+    "max_gap_seconds",
+)
+_INT_FIELDS = {"straight_run_limit"}
 
-def thresholds_from_settings(cfg) -> Thresholds:
-    """从应用配置装配阈值。
+
+def _valid_override(field: str, value):
+    """校验单个分档值；不合法返回 None，调用方丢弃该字段、退回全局值。
+
+    这里刻意不抛异常：分档表是手写进 `config.yaml` 的，写错一个字段
+    不该让服务起不来，更不该把其余写对的字段一起作废。
+    """
+    if isinstance(value, bool):
+        # bool 是 int 的子类，不先拦掉的话 true 会被当成 1
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        # NaN 与任何数比较都是 False，放进去会让「答得比较快」静默失效
+        return None
+    if field in _INT_FIELDS:
+        if not number.is_integer():
+            return None
+        count = int(number)
+        # 连选 1 题不构成「连续」，下限取 2
+        return count if count >= 2 else None
+    if number <= 0:
+        return None
+    if field == "proxy_ratio_limit" and number > 1:
+        return None
+    return number
+
+
+def normalize_scale_overrides(raw) -> dict[str, dict]:
+    """把配置里的分档表归一成 `{量表 code: {字段: 值}}`（A-16）。
+
+    - 量表 code 去首尾空白、转大写（`b.9`、` B.9 ` 与 `B.9` 等价）；
+    - 只认 `OVERRIDABLE_FIELDS` 里的五个字段，未知字段忽略；
+    - 非法值逐个丢弃，同一段里的其余合法字段照常保留；
+    - 清洗后一个字段都不剩的条目直接丢掉，避免「有条目却没有任何字段生效」；
+    - 归一后撞车的键，后出现的覆盖先出现的（与 dict 字面量的直觉一致）。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, dict] = {}
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        code = key.strip().upper()
+        if not code:
+            continue
+        values: dict = {}
+        for field in OVERRIDABLE_FIELDS:
+            if field not in entry:
+                continue
+            value = _valid_override(field, entry[field])
+            if value is not None:
+                values[field] = value
+        if values:
+            cleaned[code] = values
+    return cleaned
+
+
+def thresholds_from_settings(cfg, scale_code: str | None = None) -> Thresholds:
+    """从应用配置装配阈值；给了量表 code 且配置了分档时叠加量表条目（A-16）。
+
+    装配顺序：代码默认值 → 全局配置 → 量表条目。
 
     `cfg` 只要求有同名属性，不 import `app.core.config`——服务层保持可单测，
     也不会因为配置模块加载顺序闹出循环引用。
+
+    只有**有效**覆盖才把 `source` 标成 `scale`：量表条目被过滤空了就退回全局口径，
+    不出现「source=scale 却没有任何字段来自量表」。
     """
     values = {
         "fast_item_seconds": float(getattr(cfg, "quality_fast_item_seconds", FAST_ITEM_SECONDS)),
@@ -112,6 +203,19 @@ def thresholds_from_settings(cfg) -> Thresholds:
         "max_gap_seconds": MAX_GAP_SECONDS,
     }
     source = "default" if values == defaults else "config"
+    code = (scale_code or "").strip().upper()
+    overrides = normalize_scale_overrides(getattr(cfg, "quality_scale_overrides", None))
+    if code and code in overrides:
+        entry = overrides[code]
+        values.update(entry)
+        return Thresholds(
+            **values,
+            source="scale",
+            scale_code=code,
+            overridden=tuple(field for field in OVERRIDABLE_FIELDS if field in entry),
+        )
+    # 传了量表 code 但没有对应分档（或条目全被过滤）时，返回的仍是全局那套，
+    # scale_code 留空——避免读的人以为分档生效了。
     return Thresholds(**values, source=source)
 
 
