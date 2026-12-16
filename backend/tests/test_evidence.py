@@ -367,7 +367,7 @@ def test_pace_carries_threshold_snapshot():
     thresholds = _evidence(token, session_id)["integrity"]["pace"]["thresholds"]
     assert thresholds["fast_item_seconds"] > 0
     assert thresholds["fast_average_seconds"] > 0
-    assert thresholds["source"] in {"default", "config"}
+    assert thresholds["source"] in {"default", "config", "scale"}
     assert set(thresholds) == {
         "fast_item_seconds",
         "fast_average_seconds",
@@ -375,4 +375,9 @@ def test_pace_carries_threshold_snapshot():
         "proxy_ratio_limit",
         "max_gap_seconds",
         "source",
+        "scale_code",
+        "overridden",
     }
+    # 默认配置下没有分档：两个新字段分别是空串与空列表（A-16）
+    assert thresholds["scale_code"] == ""
+    assert thresholds["overridden"] == []
