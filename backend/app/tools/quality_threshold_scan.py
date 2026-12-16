@@ -218,9 +218,18 @@ def _print_text(summary: dict) -> None:
             f"{name} {count} 份（{round(count / total * 100)}%）" for name, count in hits.items()
         )
     )
+    # 只打五个数值字段：A-16 起 thresholds 里多了 scale_code / overridden，
+    # 这里按字段名取，免得把空的分档字段也印成「scale_code=, overridden=[]」。
+    numeric_keys = (
+        "fast_item_seconds",
+        "fast_average_seconds",
+        "straight_run_limit",
+        "proxy_ratio_limit",
+        "max_gap_seconds",
+    )
     print(
         "当前阈值："
-        + ", ".join(f"{key}={value}" for key, value in summary["thresholds"].items() if key != "source")
+        + ", ".join(f"{key}={summary['thresholds'][key]}" for key in numeric_keys)
         + f"（来源 {summary['thresholds']['source']}）"
     )
 
