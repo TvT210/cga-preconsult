@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { MAX_DURATION_MS, createTimer, formatDuration } from "./answerDuration";
+import {
+  MAX_DURATION_MS,
+  createTimer,
+  formatDuration,
+  formatPauseBreakdown,
+} from "./answerDuration";
 
 describe("createTimer（A-13 净停留）", () => {
   it("没有暂停时与墙钟一致", () => {
@@ -97,6 +102,70 @@ describe("createTimer（A-13 净停留）", () => {
   it("时钟回拨返回 null 而不是负数", () => {
     const timer = createTimer(10_000);
     expect(timer.elapsed(5_000)).toBeNull();
+  });
+});
+
+describe("暂停明细（A-17）", () => {
+  it("朗读与切后台分别累计，分项之和等于总暂停", () => {
+    const timer = createTimer(0);
+    timer.pause("speaking", 2_000);
+    timer.resume("speaking", 10_000);
+    timer.pause("hidden", 12_000);
+    timer.resume("hidden", 14_000);
+
+    const result = timer.breakdown(20_000);
+    expect(result.pausedMs).toBe(10_000);
+    expect(result.speakingMs).toBe(8_000);
+    expect(result.hiddenMs).toBe(2_000);
+    expect(result.netMs).toBe(10_000);
+  });
+
+  it("朗读中切后台的时段归到切后台，不重复计", () => {
+    const timer = createTimer(0);
+    timer.pause("speaking", 1_000);
+    timer.pause("hidden", 3_000);
+    timer.resume("speaking", 5_000);
+    timer.resume("hidden", 8_000);
+
+    const result = timer.breakdown(10_000);
+    expect(result.speakingMs).toBe(2_000);
+    expect(result.hiddenMs).toBe(5_000);
+    expect(result.pausedMs).toBe(7_000);
+    expect(result.netMs).toBe(3_000);
+  });
+
+  it("暂停进行中取明细与净时长同一截止点，不把当前暂停算进去", () => {
+    const timer = createTimer(0);
+    timer.pause("speaking", 1_000);
+    const result = timer.breakdown(50_000);
+    expect(result.netMs).toBe(1_000);
+    expect(result.speakingMs).toBe(0);
+    expect(result.pausedMs).toBe(0);
+  });
+
+  it("换题重置会清掉上一题的暂停明细", () => {
+    const timer = createTimer(0);
+    timer.pause("speaking", 1_000);
+    timer.resume("speaking", 4_000);
+    timer.reset(5_000);
+    const result = timer.breakdown(8_000);
+    expect(result.pausedMs).toBe(0);
+    expect(result.speakingMs).toBe(0);
+    expect(result.netMs).toBe(3_000);
+  });
+
+  it("没暂停时明细全为 0", () => {
+    const timer = createTimer(1_000);
+    const result = timer.breakdown(6_000);
+    expect(result).toEqual({ netMs: 5_000, pausedMs: 0, speakingMs: 0, hiddenMs: 0 });
+  });
+
+  it("明细文案只列大于 0 的项", () => {
+    expect(formatPauseBreakdown(8_000, 2_000)).toBe("扣除朗读 8 秒、切后台 2 秒");
+    expect(formatPauseBreakdown(8_000, 0)).toBe("扣除朗读 8 秒");
+    expect(formatPauseBreakdown(undefined, 400)).toBe("扣除切后台 不到 1 秒");
+    expect(formatPauseBreakdown(0, 0)).toBe("");
+    expect(formatPauseBreakdown(null, null)).toBe("");
   });
 });
 
