@@ -17,6 +17,7 @@ from app.db.models import (
     Alert,
     AssessmentScore,
     AssessmentSession,
+    AssistanceRequest,
     AuditLog,
     CgaReport,
     MatchAiReview,
@@ -60,11 +61,23 @@ def _mean(values: list[float]) -> float | None:
     return round(sum(values) / len(values), 2)
 
 
+def _elapsed_seconds(start: dt.datetime | None, end: dt.datetime | None) -> float | None:
+    """两次时间的秒差；任一为空返回 None，负数按 0（时钟回拨不产生负响应时长）。"""
+    if start is None or end is None:
+        return None
+    # SQLite 取出来是 naive，而运行期写 handled_at 用 aware UTC；统一去掉时区再相减
+    if (start.tzinfo is None) != (end.tzinfo is None):
+        start = start.replace(tzinfo=None)
+        end = end.replace(tzinfo=None)
+    return max((end - start).total_seconds(), 0.0)
+
+
 def quality_metrics(db: Session) -> dict[str, Any]:
     """质控指标看板数据。"""
     scores = db.query(AssessmentScore).all()
     sessions = db.query(AssessmentSession).all()
     alerts = db.query(Alert).all()
+    assistance = db.query(AssistanceRequest).all()
     runs = db.query(MatchRun).all()
     candidates = db.query(MatchCandidate).all()
     ai_reviews = db.query(MatchAiReview).all()
@@ -93,6 +106,18 @@ def quality_metrics(db: Session) -> dict[str, Any]:
     escalated = sum(1 for item in alerts if item.status == "escalated")
     triggered = [item for item in alerts if item.level in {"immediate", "urgent"}]
     false_positives = [item for item in alerts if item.is_false_positive]
+
+    # ---- 老人求助闭环（A-20）----
+    # 响应率分母是全部协助请求；平均耗时只算已经处理过的，重复点处理保留首次时间，
+    # 否则「多久有人到床边」会被第二次点击洗成 0。
+    handled_assistance = [item for item in assistance if item.status == "handled"]
+    assistance_waits = [
+        seconds
+        for seconds in (
+            _elapsed_seconds(item.created_at, item.handled_at) for item in handled_assistance
+        )
+        if seconds is not None
+    ]
 
     # ---- 匹配效果 ----
     top_scores: list[float] = []
@@ -131,6 +156,7 @@ def quality_metrics(db: Session) -> dict[str, Any]:
         "reports": db.query(CgaReport).count(),
         "match_runs": len(runs),
         "alerts": len(alerts),
+        "assistance_requests": len(assistance),
         "pending_review": len(pending_scores),
         "ai_reviews": len(ai_reviews),
     }
@@ -155,6 +181,11 @@ def quality_metrics(db: Session) -> dict[str, Any]:
         # 误报率（由医护「标记误报」喂养）
         "false_alert_rate": _ratio(len(false_positives), len(triggered)),
         "false_alert_samples": len(false_positives),
+        # 老人一键呼叫的响应（A-20）：待处理数 + 响应率 + 平均响应耗时（秒）
+        "assistance_requests": len(assistance),
+        "assistance_pending_count": sum(1 for item in assistance if item.status == "pending"),
+        "assistance_response_rate": _ratio(len(handled_assistance), len(assistance)),
+        "assistance_response_avg_seconds": _mean(assistance_waits),
         # 匹配效果
         "match_accuracy": None,  # 需要人工标注集，暂不编造
         "match_recall": None,  # 需要人工标注集，暂不编造

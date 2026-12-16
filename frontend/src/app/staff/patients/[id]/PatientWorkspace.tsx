@@ -139,6 +139,7 @@ export function PatientWorkspace({ pathPatientId }: { pathPatientId?: string }) 
                 {/* 预问诊为只读（归属线 A），不提供二次编辑表单 */}
                 <TabsContent value="preconsult">
                   <PreconsultTab
+                    patientId={String(workspace.patient?.id ?? selectedId)}
                     preconsult={workspace.preconsult}
                     consents={workspace.consents}
                     onRecordConsent={() => void workspace.recordConsent()}

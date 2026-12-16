@@ -5,11 +5,14 @@ import {
   ELDER_PREFS_KEY,
   FONT_SCALES,
   fontScaleLabel,
+  fromRemotePrefs,
   nextFontScale,
   normalizeFontScale,
   normalizeRate,
   readElderPrefs,
+  samePrefs,
   stepRate,
+  toRemotePrefs,
   writeElderPrefs,
 } from "./elderPrefs";
 
@@ -133,5 +136,33 @@ describe("读写偏好", () => {
     const storage = memoryStorage();
     writeElderPrefs({ fontScale: "large", rate: 9, voiceName: "", autoSpeak: false }, storage);
     expect(readElderPrefs(storage).rate).toBe(1.2);
+  });
+});
+
+describe("跨设备偏好映射（A-18）", () => {
+  it("本机 → 服务端用下划线字段，往返一致", () => {
+    const local = { fontScale: "xlarge" as const, rate: 1.1, voiceName: "Microsoft Huihui", autoSpeak: true };
+    const remote = toRemotePrefs(local);
+    expect(remote).toEqual({
+      font_scale: "xlarge",
+      rate: 1.1,
+      voice_name: "Microsoft Huihui",
+      auto_speak: true,
+    });
+    expect(fromRemotePrefs(remote)).toEqual(local);
+  });
+
+  it("服务端脏数据逐项回落，不抛异常", () => {
+    expect(
+      fromRemotePrefs({ font_scale: "giant", rate: "1.5", voice_name: 42, auto_speak: "yes" }),
+    ).toEqual({ fontScale: "standard", rate: 1.2, voiceName: "", autoSpeak: false });
+    expect(fromRemotePrefs(null)).toEqual(DEFAULT_ELDER_PREFS);
+    expect(fromRemotePrefs("bad")).toEqual(DEFAULT_ELDER_PREFS);
+  });
+
+  it("samePrefs 判断是否与默认值不同", () => {
+    expect(samePrefs(DEFAULT_ELDER_PREFS, { ...DEFAULT_ELDER_PREFS })).toBe(true);
+    expect(samePrefs({ ...DEFAULT_ELDER_PREFS, fontScale: "large" }, DEFAULT_ELDER_PREFS)).toBe(false);
+    expect(samePrefs({ ...DEFAULT_ELDER_PREFS, rate: 0.90001 }, DEFAULT_ELDER_PREFS)).toBe(true);
   });
 });

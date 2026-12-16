@@ -49,6 +49,8 @@ def answer_records(db: Session, session_id: int) -> dict[str, AnswerRecord]:
             or (RESPONDER_PROXY if row.proxy_flag else RESPONDER_SELF),
             # 复核页要看「这一题答了多久」，与质量校验用同一个数
             duration_ms=row.duration_ms,
+            speaking_ms=row.speaking_ms,
+            hidden_ms=row.hidden_ms,
         )
     return records
 

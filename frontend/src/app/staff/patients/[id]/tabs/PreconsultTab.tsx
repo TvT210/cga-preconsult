@@ -4,6 +4,7 @@ import type { ConsentRecord, Preconsult } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { ClinSection } from "@/app/staff/_components/clinical";
+import { MedicationProfileEditor } from "./MedicationProfileEditor";
 
 /**
  * 预问诊 tab（医护端 · **只读**）。
@@ -50,10 +51,12 @@ function Field({ label, value }: { label: string; value: unknown }) {
 }
 
 export function PreconsultTab({
+  patientId,
   preconsult,
   consents,
   onRecordConsent,
 }: {
+  patientId: string;
   preconsult: Preconsult;
   consents: ConsentRecord[];
   onRecordConsent: () => void;
@@ -148,6 +151,9 @@ export function PreconsultTab({
           <Field label="与老人关系" value={proxy.proxy_relation} />
         </div>
       </ClinSection>
+
+      {/* 预问诊原文只读，但结构化用药画像是医护可维护的数据（A-19） */}
+      <MedicationProfileEditor patientId={patientId} />
     </div>
   );
 }

@@ -20,10 +20,14 @@ from app.db.models import (
     DialogueTurn,
     Followup,
     Patient,
+    PatientMedicalProfile,
     Preconsult,
     User,
 )
 from app.services import audit
+
+MEDICATION_MAX_ITEMS = 30
+MEDICATION_MAX_LENGTH = 40
 
 
 def _mask_id_card(value: str) -> str:
@@ -145,6 +149,127 @@ def update_patient(
     audit.record(db, user, "update", "patient", patient_id, {"fields": list(payload.keys())})
     db.commit()
     return _patient_payload(patient)
+
+
+def _medication_name(item) -> str:
+    """画像里的用药一般是字符串；兼容早期导入写成 `{name: ...}` 的行。"""
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, dict):
+        return str(item.get("name") or "").strip()
+    return ""
+
+
+def _medications_of(profile: PatientMedicalProfile | None) -> list[str]:
+    if profile is None:
+        return []
+    return [name for name in (_medication_name(item) for item in (profile.medications or [])) if name]
+
+
+def _clean_medications(raw) -> list[str]:
+    """校验并清洗用药列表：保序去重，超限 / 非法直接 400，不静默截断。
+
+    用药是 A-8 冲突检测的输入：把「氨氯地平」截成半截或悄悄去掉第 31 条，
+    冲突就查不出来了；所以宁可拒绝，也不存一份残缺的列表。
+    """
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="medications 必须是字符串数组")
+    if len(raw) > MEDICATION_MAX_ITEMS:
+        raise HTTPException(status_code=400, detail=f"用药最多录入 {MEDICATION_MAX_ITEMS} 条")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise HTTPException(status_code=400, detail="medications 的每一项都必须是字符串")
+        name = item.strip()
+        if not name:
+            continue
+        if len(name) > MEDICATION_MAX_LENGTH:
+            raise HTTPException(status_code=400, detail=f"单条用药名称不能超过 {MEDICATION_MAX_LENGTH} 字")
+        if name in seen:
+            continue
+        seen.add(name)
+        result.append(name)
+    return result
+
+
+def _profile_payload(patient_id: int, profile: PatientMedicalProfile | None) -> dict:
+    return {
+        "patient_id": patient_id,
+        "medications": _medications_of(profile),
+        "source": profile.source if profile is not None else "",
+        "updated_at": profile.updated_at.isoformat() if profile is not None and profile.updated_at else "",
+    }
+
+
+@router.get("/patients/{patient_id}/medications")
+def get_medications(
+    patient_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """患者结构化用药画像（A-19）：供 A-8 冲突检测与医护端编辑区读取。"""
+    ensure_patient_access(user, patient_id)
+    patient = db.get(Patient, patient_id)
+    if patient is None:
+        raise HTTPException(status_code=404, detail="患者不存在")
+    profile = (
+        db.query(PatientMedicalProfile)
+        .filter(PatientMedicalProfile.patient_id == patient_id)
+        .first()
+    )
+    return _profile_payload(patient_id, profile)
+
+
+@router.put("/patients/{patient_id}/medications")
+def save_medications(
+    patient_id: int,
+    payload: dict,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    """保存结构化用药列表（A-19，医护端）。"""
+    if "medications" not in payload:
+        raise HTTPException(status_code=400, detail="缺少 medications")
+    medications = _clean_medications(payload.get("medications"))
+    patient = db.get(Patient, patient_id)
+    if patient is None:
+        raise HTTPException(status_code=404, detail="患者不存在")
+
+    profile = (
+        db.query(PatientMedicalProfile)
+        .filter(PatientMedicalProfile.patient_id == patient_id)
+        .first()
+    )
+    before = _medications_of(profile)
+    if profile is None:
+        profile = PatientMedicalProfile(
+            patient_id=patient_id,
+            symptoms=[],
+            conditions=[],
+            medications=medications,
+            lifestyle={},
+            chief_complaint={},
+            source="staff",
+        )
+        db.add(profile)
+    else:
+        if before == medications:
+            return _profile_payload(patient_id, profile)
+        profile.medications = medications
+        profile.source = "staff"
+    db.flush()
+    audit.record(
+        db,
+        user,
+        "update_medications",
+        "patient_medical_profile",
+        patient_id,
+        {"before": before, "after": medications},
+    )
+    db.commit()
+    db.refresh(profile)
+    return _profile_payload(patient_id, profile)
 
 
 @router.get("/patients/{patient_id}/preconsult")

@@ -145,6 +145,23 @@
 ### GET `/auth/me` 的角色码
 `role` 取值仅有 `elder` / `staff` / `doctor` / `admin` 四个，前端按此做路由守卫。
 
+### GET `/auth/preferences` ✅ · PUT `/auth/preferences` ✅ ｜ CA-20261216-02（A-18）
+老人端显示偏好的**账号级**存取（跨设备同步）。登录即可读写自己的偏好，不区分角色；`users.preferences` 为 JSON 列，从未保存过时为 `null`。
+
+GET 响应 `data`：
+```json
+{ "preferences": { "font_scale": "large", "rate": 1.0, "voice_name": "晓晓", "auto_speak": true } }
+```
+- `preferences: null` 表示该账号从未保存过，前端沿用本机已有的本地偏好，**不当作「全部恢复默认」**。
+
+PUT 请求体（直接传偏好对象）：
+```json
+{ "font_scale": "xlarge", "rate": 1.2, "voice_name": "晓晓", "auto_speak": false }
+```
+- 服务端归一后落库并返回归一结果：`font_scale` 只认 `standard` / `large` / `xlarge`（其余回 `standard`）；`rate` 钳到 `0.6~1.2` 并保留 1 位小数；`voice_name` 去首尾空白后截 100 字；`auto_speak` 严格 `true` 才为真。非对象请求体按空对象归一，不报 4xx。
+- 每次保存写一条 `action=update`、`target_type=user_preferences` 的审计。
+- 幂等：重复 PUT 同一内容结果一致。
+
 ---
 
 ## 3. 患者与预问诊 `/patients`
@@ -167,6 +184,20 @@
 
 ### GET `/patients/{patient_id}` ✅ · PUT `/patients/{patient_id}` ✅（staff+）
 PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
+
+### GET `/patients/{patient_id}/medications` ✅ · PUT `/patients/{patient_id}/medications` ✅（staff+）｜ CA-20261216-02（A-19）
+患者**结构化用药画像**的读写。数据落 `patient_medical_profiles.medications`（JSON 字符串数组），是 A-8 冲突检测的输入。
+
+- 权限：GET 走患者归属校验（老人只能读本人，越权 403）；PUT 仅 staff / doctor / admin，老人端 403。
+- 清洗规则（PUT）：`medications` 必填且必须是字符串数组；逐项去首尾空白、丢弃空串、**保序去重**；最多 **30** 条，单条不超过 **40** 字。超出或类型非法**直接 400、不落库**（不静默截断——截断会让用药冲突查不出来）。
+- 值无变化时直接返回、不写审计；有变化才写一条 `action=update_medications`、`target_type=patient_medical_profile` 的审计（`detail` 含 `before` / `after`），并把 `source` 置为 `staff`。
+
+响应 `data`：
+```json
+{ "patient_id": 2, "medications": ["氨氯地平", "二甲双胍"], "source": "staff",
+  "updated_at": "2026-12-16T10:00:00" }
+```
+> `source` 为 `""`、`updated_at` 为 `""` 表示尚未录入过。
 
 ### GET / PUT `/patients/{patient_id}/preconsult` ✅
 **增量保存**：请求体只带要改的字段，服务器做浅合并；顶层键为分区名。
@@ -418,18 +449,22 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
   "started_at": "…", "finished_at": "",
   "sections": [ … ], "questions": [ … ],
   "answers": [ { "question_code": "B1-01", "value": "10", "score": 10, "skipped": false,
-                 "proxy_flag": false, "answered_by": "" } ] }
+                 "proxy_flag": false, "answered_by": "",
+                 "speaking_ms": 0, "hidden_ms": 0, "fast": false } ] }
 ```
 
 ### POST `/assessments/{session_id}/answers` ✅
 ```json
 { "question_code": "B1-01", "value": "5", "measured": null, "proxy_flag": false, "answered_by": "王护士",
-  "duration_ms": 12800 }
+  "duration_ms": 12800, "speaking_ms": 3000, "hidden_ms": 0 }
 ```
 - `single`：`value` = 选项 value；`multi`：`value` = 数组或逗号串；`number`：`value` 或 `measured` 传数字。
 - 同一 `question_code` 重复提交 = 覆盖。
 - `proxy_flag: true` 表示代答，后端会连同 `answered_by` 落库。
 - `duration_ms`（选填，A-11）：老人端测得的**单题停留时长**，毫秒。服务端收成 0~600000 的整数；非数字、负数一律当「没测到」（不报 4xx，计时字段不拦作答）；超过 10 分钟按 600000 截断。重复提交时**不带该字段则保留原值**。它只用于采集质量校验与证据留痕，不影响计分。
+- `speaking_ms` / `hidden_ms`（选填，A-17）：`duration_ms` 的分项——因朗读被扣除的毫秒数、因切后台被扣除的毫秒数（重叠时归切后台）。规则同 `duration_ms`（0~600000 整数、非法当没测到、重复提交不带则保留原值）。三项满足 `speaking_ms + hidden_ms <= duration_ms`，由前端计时器保证。
+- 会话详情与提交响应里的 `fast`（A-17，只读）：后端据此题的 `duration_ms` 是否小于当前量表档位的 `fast_item_seconds` 阈值判定秒答；`skipped=true` 的题恒为 `false`，没测到时长也为 `false`。A-16 的分档阈值同样作用于该判定。
+- 提交响应的 `answer` 结构不变；`speaking_ms` / `hidden_ms` / `fast` 在会话详情（`GET /assessments/{id}`）的 `answers[]` 中返回，供复核页展示暂停明细与秒答标记。
 
 响应：
 ```json
@@ -439,9 +474,10 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 
 ### POST `/assessments/{session_id}/skip` ✅
 ```json
-{ "question_code": "B1-07", "reason": "老人听不清", "duration_ms": 3200 }
+{ "question_code": "B1-07", "reason": "老人听不清", "duration_ms": 3200,
+  "speaking_ms": 0, "hidden_ms": 0 }
 ```
-记为缺项 → 判读时 `missing_items` 非空、结论标「待人工确认」。`duration_ms` 选填，规则同 `answers`：秒跳与想了一会儿才放弃，在复核时是两种情形。
+记为缺项 → 判读时 `missing_items` 非空、结论标「待人工确认」。`duration_ms` 选填，规则同 `answers`：秒跳与想了一会儿才放弃，在复核时是两种情形。`speaking_ms` / `hidden_ms` 同样选填（A-17），跳题也保留暂停分项；跳过的题 `fast` 恒为 `false`。
 
 ### POST `/assessments/{session_id}/finish` ✅
 ```json
@@ -1042,7 +1078,7 @@ CI 会以 `--strict` 校验，漏写即红灯。**
 ```
 ### GET `/admin/audit-logs?actor=&target=&action=&limit=100` ✅ → 裸数组
 元素：`{ id, actor_name, action, target_type, target_id, detail, created_at }`
-`action` 取值：`create|update|view|export|lock|run|review|handle|ack|escalate|close|finish|dialogue|consent|update_threshold`
+`action` 取值：`create|update|view|export|lock|run|review|handle|ack|escalate|close|finish|dialogue|consent|update_threshold|update_medications`
 ### GET `/admin/quality-metrics` ✅
 质控看板数据源。分三类：**可直接计算**（现在就有数）、**由工作流喂养**（随业务推进自动积累）、**需人工标注集**（暂无数据则 `null`，不编造）。
 
@@ -1059,6 +1095,10 @@ CI 会以 `--strict` 校验，漏写即红灯。**
   "high_level_alert_ratio": 0.4,
   "false_alert_rate": 0.08,
   "false_alert_samples": 1,
+  "assistance_requests": 4,
+  "assistance_pending_count": 1,
+  "assistance_response_rate": 0.75,
+  "assistance_response_avg_seconds": 180.5,
   "match_accuracy": null,
   "match_recall": null,
   "top1_match_score_avg": 41.2,
@@ -1069,7 +1109,8 @@ CI 会以 `--strict` 校验，漏写即红灯。**
   "disease_hit_count": 22,
   "scale_stats": { "B.1": { "total": 12, "abnormal": 5, "pending": 2 } },
   "stats": { "patients": 4, "users": 4, "assessments": 12, "abnormal_assessments": 5,
-             "reports": 3, "match_runs": 8, "alerts": 10, "pending_review": 2, "ai_reviews": 3 },
+             "reports": 3, "match_runs": 8, "alerts": 10, "pending_review": 2, "ai_reviews": 3,
+             "assistance_requests": 4 },
   "note": "计分一致率、误报率随「复核改分」与「标记误报」自动积累；匹配准确率与召回率需要人工标注集…",
   "generated_at": "2026-11-04T15:00:00"
 }
@@ -1080,6 +1121,7 @@ CI 会以 `--strict` 校验，漏写即红灯。**
 - `false_alert_rate` = 被标记为误报的提醒数 ÷ 高等级提醒（immediate/urgent）数；数据来自 `POST /alerts/{id}/handle` 的 `action=mark_false`。
 - `top1_top2_gap_avg` = Top1 与 Top2 匹配度的平均差值，**越小说明越难区分**（是难例的客观信号）。
 - `match_accuracy` / `match_recall` 需要人工标注集，暂无数据故为 `null`（前端须按「暂无数据」渲染，不得当作 0）。
+- `assistance_requests` / `assistance_pending_count` / `assistance_response_rate` / `assistance_response_avg_seconds`（**CA-20261216-02**，A-20）：求助响应进质控。数据来自 `assistance_requests` 表（`POST /elder/assistance` 创建、`POST /assistance/{id}/handle` 处理）。`assistance_pending_count` 是尚未处理的求助条数；`assistance_response_rate` = 已处理条数 ÷ 总条数；`assistance_response_avg_seconds` = 已处理求助的 `created_at → handled_at` 秒差平均值（负数按 0，重复处理取首次 `handled_at`）。**没有求助请求时四项为 `null`**（不当作 0）。降级聚合模式下这四项与 `assistance_requests` 一并记为不可用。
 
 ### POST `/alerts/{id}/handle` 的 action 取值
 `ack`（已知悉）/ `escalate`（升级处理）/ `close`（关闭）/ `mark_false`（**标记为误报**，用于累计误报率）/ `revoke_false`（撤销误报标记）。

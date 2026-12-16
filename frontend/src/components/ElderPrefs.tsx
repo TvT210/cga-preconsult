@@ -12,14 +12,19 @@ import {
 import {
   DEFAULT_ELDER_PREFS,
   FONT_SCALES,
+  fromRemotePrefs,
   nextFontScale,
   normalizeRate,
   readElderPrefs,
+  samePrefs,
   stepRate,
+  toRemotePrefs,
   writeElderPrefs,
   type ElderPrefs,
   type FontScale,
+  type RemoteElderPrefs,
 } from "@/lib/elderPrefs";
+import { request } from "@/lib/api";
 
 interface ElderPrefsValue {
   prefs: ElderPrefs;
@@ -48,13 +53,56 @@ export function ElderPrefsProvider({ children }: { children: React.ReactNode }) 
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    setPrefs(readElderPrefs());
+    const local = readElderPrefs();
+    setPrefs(local);
     setReady(true);
+
+    // 跨设备同步（A-18）：先读账号偏好；读不到（离线 / 未登录 / 接口异常）就继续用本机值。
+    // 服务端为空且本机不是默认值时，把本机这套推上去，避免第一次登录丢设置。
+    let alive = true;
+    void (async () => {
+      try {
+        const remote = await request<{ preferences: RemoteElderPrefs | null }>(
+          "/auth/preferences",
+          { silent: true, redirectOn401: false },
+        );
+        if (!alive) return;
+        const saved = remote?.preferences;
+        if (saved) {
+          const next = fromRemotePrefs(saved);
+          if (!samePrefs(local, next)) {
+            setPrefs(next);
+            writeElderPrefs(next);
+          }
+        } else if (!samePrefs(local, DEFAULT_ELDER_PREFS)) {
+          await request("/auth/preferences", {
+            method: "PUT",
+            body: toRemotePrefs(local),
+            silent: true,
+            redirectOn401: false,
+          });
+        }
+      } catch {
+        /* 接口不可用时保持本机偏好，不打断老人答题 */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const persist = useCallback((next: ElderPrefs) => {
     setPrefs(next);
     writeElderPrefs(next);
+    // 本机先落、再异步推账号；失败不提示也不回滚，下次修改或进入页面会再同步
+    void request("/auth/preferences", {
+      method: "PUT",
+      body: toRemotePrefs(next),
+      silent: true,
+      redirectOn401: false,
+    }).catch(() => {
+      /* 离线时仅本机生效，与 A-9 行为一致 */
+    });
   }, []);
 
   const value = useMemo<ElderPrefsValue>(

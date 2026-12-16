@@ -108,6 +108,46 @@ export function readElderPrefs(storage?: Storage | null): ElderPrefs {
   }
 }
 
+/** 服务端偏好（A-18）：字段用下划线，与本机 localStorage 的驼峰结构做一次显式映射。 */
+export interface RemoteElderPrefs {
+  font_scale: FontScale;
+  rate: number;
+  voice_name: string;
+  auto_speak: boolean;
+}
+
+/** 本机偏好 → 服务端请求体 */
+export function toRemotePrefs(prefs: ElderPrefs): RemoteElderPrefs {
+  return {
+    font_scale: normalizeFontScale(prefs.fontScale),
+    rate: normalizeRate(prefs.rate),
+    voice_name: prefs.voiceName ?? "",
+    auto_speak: prefs.autoSpeak === true,
+  };
+}
+
+/** 服务端返回 → 本机结构：脏字段逐项回落默认值，不让旧数据把老人端白屏 */
+export function fromRemotePrefs(raw: unknown): ElderPrefs {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_ELDER_PREFS };
+  const data = raw as Record<string, unknown>;
+  return {
+    fontScale: normalizeFontScale(data.font_scale),
+    rate: normalizeRate(data.rate),
+    voiceName: typeof data.voice_name === "string" ? data.voice_name.slice(0, 100) : "",
+    autoSpeak: data.auto_speak === true,
+  };
+}
+
+/** 判断两份偏好是否一致（用于「本地非默认才推上去」的判断） */
+export function samePrefs(left: ElderPrefs, right: ElderPrefs): boolean {
+  return (
+    normalizeFontScale(left.fontScale) === normalizeFontScale(right.fontScale) &&
+    normalizeRate(left.rate) === normalizeRate(right.rate) &&
+    (left.voiceName ?? "") === (right.voiceName ?? "") &&
+    (left.autoSpeak === true) === (right.autoSpeak === true)
+  );
+}
+
 /** 写偏好：写失败（配额满 / 无权限）不影响页面继续用 */
 export function writeElderPrefs(prefs: ElderPrefs, storage?: Storage | null): boolean {
   const target = asStorage(storage);

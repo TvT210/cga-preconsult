@@ -44,6 +44,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(16), index=True)
     department: Mapped[str] = mapped_column(String(64), default="")
     patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id"), nullable=True)
+    # 老人端显示偏好（A-18）：字号 / 语速 / 人声 / 自动朗读，随账号跨设备同步。
+    # 为空表示从未在账号下保存过（沿用本机 localStorage）。
+    preferences: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_now)
 
@@ -203,6 +206,11 @@ class AssessmentAnswer(Base):
     # 允许为空：本列之前的历史作答没有测过，空表示「没测到」，不能用 0 顶替——
     # 0 会被质量校验当成「秒答」，等于凭空给人添一条异常。
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 暂停明细（A-17）：本题净停留中已扣除的朗读与切后台时长（毫秒）。
+    # 与 duration_ms 一起构成复核页的「用时 12 秒（扣除朗读 8 秒、切后台 2 秒）」；
+    # None 表示未测到或旧数据，不能用 0 顶替。
+    speaking_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    hidden_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class AssessmentScore(Base):
