@@ -152,16 +152,17 @@ def _item_rows(db: Session, session: AssessmentSession, scale: dict) -> list[dic
     return rows
 
 
-def _pace(items: list[dict]) -> dict:
+def _pace(items: list[dict], scale_code: str | None = None) -> dict:
     """作答节奏。算法与阈值统一在 `services.collection_quality`，本模块只负责取数据。
 
     优先用逐题实测时长（A-11）；没有实测时长的历史数据按时间戳兜底，口径与
     质量校验接口完全一致，避免同一个「平均每题」在两处给出不同的数。
+    阈值按量表装配（A-16），与质量校验接口取的是同一套。
     """
     answered = [item for item in items if item["status"] == "answered"]
     stamps = [item["_answered_at"] for item in answered if item["_answered_at"]]
     durations = [item["duration_seconds"] for item in answered if item.get("duration_seconds") is not None]
-    limits = thresholds_from_settings(settings)
+    limits = thresholds_from_settings(settings, scale_code)
     rhythm = pace(stamps, durations, limits)
     # 判定标准随证据包一起归档（A-14）：报告里写「按 1 秒/题判定」时，
     # 事后能在这份导出物里查到当时用的是默认值还是机构配置。
@@ -219,8 +220,8 @@ def _integrity(
     if score is not None and score.needs_manual_review:
         warnings.append("判读结果已标记为「需人工复核」，请勿直接采信")
 
-    rhythm = _pace(items)
-    limits = thresholds_from_settings(settings)
+    rhythm = _pace(items, session.scale_code)
+    limits = thresholds_from_settings(settings, session.scale_code)
     if rhythm["fast_items"] >= 3:
         warnings.append(
             f"有 {rhythm['fast_items']} 题作答停留不足 {limits.fast_item_seconds:g} 秒，"

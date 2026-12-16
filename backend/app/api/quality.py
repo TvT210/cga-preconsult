@@ -10,6 +10,10 @@
 
 阈值的来源（A-12）：`CGA_QUALITY_*` 环境变量 > `config.yaml` > 代码默认值，
 结果里用 `thresholds.source` 说明用的是哪一档。
+
+按量表分档（A-16）：`config.yaml` 的 `quality_scale_overrides` 可以按量表 code
+只覆盖要改的字段，命中时 `thresholds.source=scale`，`scale_code` 与 `overridden`
+说明分档来自哪张量表、改了哪几个字段。
 """
 
 from __future__ import annotations
@@ -41,9 +45,10 @@ def assessment_quality(
     ensure_patient_access(user, session.patient_id)
 
     # 还没答完时，没轮到的题不是「漏填」：不计入缺项，只在 metrics.pending 里体现。
+    # 阈值按量表装配（A-16）：该量表在配置里分档了就用分档值，否则沿用全局。
     result = review(
         quality_samples(db, session),
-        thresholds=thresholds_from_settings(settings),
+        thresholds=thresholds_from_settings(settings, session.scale_code),
         count_pending_as_missing=session.status != "in_progress",
     )
 

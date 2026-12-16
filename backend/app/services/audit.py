@@ -177,7 +177,7 @@ def quality_metrics(db: Session) -> dict[str, Any]:
 QUALITY_THRESHOLD_ACTION = "quality_threshold"
 
 
-def record_threshold_snapshot(db: Session, thresholds) -> AuditLog | None:
+def record_threshold_snapshot(db: Session, thresholds, scale_overrides: dict | None = None) -> AuditLog | None:
     """阈值快照：与上一条记录不同才写（A-14）。
 
     采集质量的判定标准（单题几秒算秒答、平均几秒算偏快）是可配置项，
@@ -188,9 +188,14 @@ def record_threshold_snapshot(db: Session, thresholds) -> AuditLog | None:
     这样改阈值这件事在审计列表里就有了时间点与前后值，报告里的「按 X 秒/题判定」
     也能对上当时的那一条记录。
 
+    分档表（A-16）：传了 `scale_overrides` 就一并写进 `detail["scales"]`。
+    只改分档表、全局五个数没动，同样会触发一条新记录——分档表也是判定口径的一部分。
+
     返回新写入的日志；未变化时返回 None。
     """
     current = thresholds.as_dict()
+    if scale_overrides is not None:
+        current["scales"] = scale_overrides
     last = (
         db.query(AuditLog)
         .filter(AuditLog.action == QUALITY_THRESHOLD_ACTION)

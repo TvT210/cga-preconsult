@@ -22,9 +22,13 @@ python -m app.tools.quality_threshold_scan --json
 
 # 样本不足时仍要建议（默认 20 份以下只出分布）
 python -m app.tools.quality_threshold_scan --min-sessions 5
+
+# 按量表分组出建议（A-16）：不同量表节奏差得远，一组一套数
+python -m app.tools.quality_threshold_scan --by-scale
 ```
 
 注意：样本量小的时候分位数没有统计意义，脚本会拒绝给建议而不是硬凑一个数。
+`--by-scale` 时每组**单独**判断样本量，样本不够的那一组只出分布。
 """
 
 from __future__ import annotations
@@ -87,14 +91,23 @@ def collect(db, include_in_progress: bool = False) -> list[dict]:
         samples = quality_samples(db, session)
         if not samples:
             continue
-        result = review(samples, thresholds_from_settings(settings))
+        # 按量表装配阈值（A-16）：命中统计要反映「这份问卷实际会按什么标准判」
+        result = review(samples, thresholds_from_settings(settings, session.scale_code))
         # 实测覆盖按「有 duration_ms 的题数」算，不是「答了几题」
         measured = sum(1 for item in samples if item.duration_ms is not None)
-        rows.append({"session": session, "samples": samples, "result": result, "measured": measured})
+        rows.append(
+            {
+                "session": session,
+                "scale_code": session.scale_code,
+                "samples": samples,
+                "result": result,
+                "measured": measured,
+            }
+        )
     return rows
 
 
-def summarize(rows: list[dict], min_sessions: int) -> dict:
+def summarize(rows: list[dict], min_sessions: int, scale_code: str = "") -> dict:
     item_seconds: list[float] = []
     session_average: list[float] = []
     runs: list[float] = []
@@ -142,7 +155,7 @@ def summarize(rows: list[dict], min_sessions: int) -> dict:
             "missing_ratio": _dist(missing_ratios, (("p50", 0.50), ("p90", 0.90))),
         },
         "flag_hits": flags,
-        "thresholds": thresholds_from_settings(settings).as_dict(),
+        "thresholds": thresholds_from_settings(settings, scale_code).as_dict(),
         "suggestions": {},
         "enough_samples": total_sessions >= min_sessions,
     }
@@ -166,6 +179,18 @@ def summarize(rows: list[dict], min_sessions: int) -> dict:
             suggestions["quality_proxy_ratio_limit"] = max(0.5, round(proxy_p90, 2))
         summary["suggestions"] = suggestions
     return summary
+
+
+def summarize_by_scale(rows: list[dict], min_sessions: int) -> dict[str, dict]:
+    """按量表分组汇总（A-16）。
+
+    每组单独判断样本量，互不借样本：B.9 有 40 份不代表 B.14 的 3 份也能拿来定阈值。
+    """
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        code = str(row.get("scale_code") or "")
+        groups.setdefault(code, []).append(row)
+    return {code: summarize(group, min_sessions, code) for code, group in sorted(groups.items())}
 
 
 def _print_text(summary: dict) -> None:
@@ -209,11 +234,61 @@ def _print_text(summary: dict) -> None:
     print("不写库、不改配置。写入后重启服务，结果里的 thresholds.source 会变为 config。")
 
 
+def _print_by_scale(grouped: dict[str, dict]) -> None:
+    print("按量表分组（每组单独判断样本量；样本不足的组只出分布、不给建议）")
+    for code, summary in grouped.items():
+        pct = summary["percentiles"]
+        hits = summary["flag_hits"]
+        print(
+            f"\n[{code or '未标量表'}] 问卷 {summary['sessions']} 份"
+            f"（有实测 {summary['sessions_with_duration']} 份）"
+        )
+        print(
+            "  均值中位 "
+            + _fmt(pct["session_average_seconds"]["p50"], "s")
+            + "  逐题 p10 "
+            + _fmt(pct["item_seconds"]["p10"], "s")
+            + f"  命中：过快 {hits['too_fast']} / 连点 {hits['straight_lining']}"
+            + f" / 缺项 {hits['missing_items']} / 代答 {hits['proxy_heavy']}"
+        )
+        if not summary["enough_samples"]:
+            print("  样本不足，只出分布")
+            continue
+        if not summary["suggestions"]:
+            print("  没有可给的建议（分位点为空）")
+            continue
+        print(
+            "  建议："
+            + ", ".join(
+                f"{key.replace('quality_', '')}={value}"
+                for key, value in summary["suggestions"].items()
+            )
+        )
+
+    print()
+    print("写进 config.yaml 的片段（只列样本足够且有建议的量表）：")
+    blocks: list[str] = []
+    for code, summary in grouped.items():
+        if not code or not summary["enough_samples"] or not summary["suggestions"]:
+            continue
+        lines = [f"  {code}:"]
+        for key, value in summary["suggestions"].items():
+            lines.append(f"    {key.replace('quality_', '')}: {value}")
+        blocks.append("\n".join(lines))
+    if blocks:
+        print("quality_scale_overrides:")
+        print("\n".join(blocks))
+    else:
+        print("  （暂无）")
+    print("不写库、不改配置。写入后重启服务，命中分档的量表结果里 source 会变为 scale。")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="采集质量阈值校准参考（只读）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--include-in-progress", action="store_true", help="把未完成问卷也算进来")
     parser.add_argument("--min-sessions", type=int, default=MIN_SESSIONS, help="给建议所需的最小样本量")
+    parser.add_argument("--by-scale", action="store_true", help="按量表分组出分布与建议（A-16）")
     args = parser.parse_args(argv)
 
     init_db()
@@ -224,7 +299,15 @@ def main(argv: list[str] | None = None) -> int:
         db.close()
 
     summary = summarize(rows, args.min_sessions)
-    if args.json:
+    if args.by_scale:
+        grouped = summarize_by_scale(rows, args.min_sessions)
+        if args.json:
+            print(json.dumps({"overall": summary, "by_scale": grouped}, ensure_ascii=False, indent=2))
+        else:
+            _print_text(summary)
+            print()
+            _print_by_scale(grouped)
+    elif args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
         _print_text(summary)

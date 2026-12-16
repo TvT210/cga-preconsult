@@ -46,10 +46,20 @@ async def lifespan(app: FastAPI):
     try:
         from app.db.base import SessionLocal
         from app.services.audit import record_threshold_snapshot
-        from app.services.collection_quality import thresholds_from_settings
+        from app.services.collection_quality import (
+            normalize_scale_overrides,
+            thresholds_from_settings,
+        )
 
         with SessionLocal() as db:
-            record_threshold_snapshot(db, thresholds_from_settings(settings))
+            # 全局阈值与按量表分档表（A-16）一起留痕：只改分档表也要写新快照。
+            record_threshold_snapshot(
+                db,
+                thresholds_from_settings(settings),
+                scale_overrides=normalize_scale_overrides(
+                    getattr(settings, "quality_scale_overrides", None)
+                ),
+            )
     except Exception:  # noqa: BLE001 - 启动审计失败不影响主流程
         pass
     # 同步路由在线程池里执行，广播任务需要投递回主事件循环
