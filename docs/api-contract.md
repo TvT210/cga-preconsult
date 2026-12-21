@@ -851,8 +851,9 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
   新增 `top_n`（原 `to_dict()` 漏了它）与 `min_core_hits`（原为模块常量 `MIN_CORE_HITS_FOR_ALERT`）。
 - `weights_fingerprint`：生效权重的指纹，两次批次指纹相同即用同一套权重。
   **`rule_version` 不随权重变化**——它只跟打分逻辑走，权重变了要看指纹。
-- `weight_warnings`：交叉校验告警，**只告警不拦写入**。单条合法但组合失效的配置会出现在这里，
-  如 `idf_floor > idf_cap`（区分度系数恒等于下限，加权等于整体关闭）、`core < secondary`、`top_n < 3`。
+- `weight_warnings`：交叉校验告警，**只告警不拦写入**。单条合法但组合失效的配置会出现在这里：
+  `idf_cap` 与 `idf_floor` 都不大于 0（系数恒为 0，匹配永远返回 0 分）、
+  `idf_floor > idf_cap`（系数恒等于下限，加权等于整体关闭）、`core < secondary`、`top_n < 3`。
 - `rules` 是规则目录：候选里的 `rule_ids` 靠它翻译成人话。
 
 ### PUT `/matching/weights/{rule_id}` ✅（doctor/admin）｜ CA-20261221-01（B-13）
@@ -867,6 +868,11 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 - 权重此前只能直接改表，**改动不留痕**。红线 5 要求阈值「可配置、可审计、变更留痕」，
   权重与阈值都直接决定提醒等级，本接口把它补齐：每次变更写 `action=update_weight` 审计。
 - 越界值**按规格钳制**而非报错（`clamped: true` 标记），与读表时的钳制同一口径。
+- **非数值 → 400，不写库**。读表路径遇到脏值会回落默认值（不能让整次匹配 500），
+  但写入口不能这样：传 `"abc"` 却收到 200 和一个默认值，调用方会以为改成了那个值，
+  而他的输入其实被丢掉了。两者口径不同是有意的。
+- 布尔项（W-08）**先钳制再判真**：写 `-1` 得到 `false`，不是 `true`。
+  区间内任意非零值（`0.5`）仍为真——只有开和关两态。
 - `rule_id` 不存在 → 404；缺 `value` → 400；`elder` / `staff` → 403；未登录 → 401。
 
 ### POST `/matching/runs/{run_id}/ai-review` ✅（staff+）

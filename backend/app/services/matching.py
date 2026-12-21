@@ -104,7 +104,10 @@ def coerce_weight(spec: WeightSpec, raw: float) -> tuple[float | int | bool, boo
     was_clamped = clamped != value
 
     if spec.kind == "bool":
-        return value != 0, False
+        # 布尔项也要先钳再判真：直接 `value != 0` 会把 -1 判成 True——
+        # 写「-1」本意多半是关掉，结果打开了，方向正好相反。
+        # 区间内的 0.5 仍算真：只有开和关两态，不存在「开一半」。
+        return clamped != 0, was_clamped
     if spec.kind == "int":
         rounded = float(round(clamped))
         return int(rounded), was_clamped or rounded != clamped
@@ -113,6 +116,36 @@ def coerce_weight(spec: WeightSpec, raw: float) -> tuple[float | int | bool, boo
 
 def _default_for(spec: WeightSpec):
     return getattr(MatchingWeights(), spec.attr)
+
+
+def parse_weight_input(spec: WeightSpec, raw) -> tuple[float | int | bool, bool]:
+    """写入口专用的取值解析：**不兜底**，非数值直接抛 `ValueError`。
+
+    与 `coerce_weight` 的区别正是要不要兜底。`coerce_weight` 给读表用——
+    库里出现脏数据时不能让整次匹配 500，回落默认是合理的。但写入口不能这样：
+    医生传 `"abc"` 却被静默改成默认值 3.0 并返回 200，他看到的「改成了 3.0」
+    其实是他的输入被丢掉了。这正是 `base_weight` 注释里警告过的那类静默参数变更，
+    而它会出现在最需要留痕的地方——权重写接口。
+
+    越界值仍然钳制而不报错：那是有意的输入（想调到 999），钳到上限并
+    告知是合理的；非数值是手滑，应当拒绝而不是猜他的意思。
+    """
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{spec.label}（{spec.rule_id}）必须是数值，收到 {raw!r}") from exc
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError(f"{spec.label}（{spec.rule_id}）不能是 NaN 或无穷大")
+
+    clamped = max(spec.minimum, min(spec.maximum, value))
+    was_clamped = clamped != value
+
+    if spec.kind == "bool":
+        return clamped != 0, was_clamped
+    if spec.kind == "int":
+        rounded = float(round(clamped))
+        return int(rounded), was_clamped or rounded != clamped
+    return clamped, was_clamped
 
 
 def base_weight(spec: WeightSpec, config_values: dict | None = None) -> float:
@@ -145,12 +178,30 @@ def weight_conflicts(weights: "MatchingWeights") -> list[str]:
     `idf_floor > idf_cap` 时 `_idf_multiplier` 里的 `max(floor, min(cap, x))`
     恒等于 `floor`，区分度加权等于整体关闭——症状是「系数全是 0.5」，
     既不报错也不像坏了。这类失效必须有人主动查，所以在这里列出来。
+
+    注意这里的入参是**已钳制**的权重。钳制之前的问题（如 `top_n` 写到 1）
+    由 `coerce_weight` 在写入口挡下，写入口也会把钳制事实返回给调用方；
+    这里只管钳制之后仍然危险、且无法靠单条区间拦住的组合。
     """
     warnings: list[str] = []
-    if weights.idf_floor > weights.idf_cap:
+    if weights.idf_cap <= 0 and weights.idf_floor <= 0:
+        # 系数公式是 `max(floor, min(cap, x))`，两者都为 0 时系数恒为 0：
+        # 所有症状得分归零，匹配永远返回 0 分，整台引擎静默关掉。
+        # 而这套配置落在 W-09 / W-10 各自的合法区间里，单条校验拦不住。
+        warnings.append(
+            f"idf_cap（{weights.idf_cap}）与 idf_floor（{weights.idf_floor}）都不大于 0："
+            "区分度系数恒为 0，所有症状得分归零，匹配将永远返回 0 分"
+        )
+    elif weights.idf_floor > weights.idf_cap:
         warnings.append(
             f"idf_floor（{weights.idf_floor}）大于 idf_cap（{weights.idf_cap}）："
             "区分度系数恒等于 idf_floor，区分度加权实际已失效"
+        )
+    elif weights.idf_cap <= 0:
+        # cap 为 0 时 `min(cap, x)` 恒为 0，系数退化成常数 floor，不再区分任何症状。
+        warnings.append(
+            f"idf_cap（{weights.idf_cap}）不大于 0：区分度系数恒等于 idf_floor"
+            f"（{weights.idf_floor}），区分度加权不再区分任何症状，实际已失效"
         )
     if weights.core < weights.secondary:
         warnings.append(
@@ -158,6 +209,8 @@ def weight_conflicts(weights: "MatchingWeights") -> list[str]:
             "核心与次要的症状学主次关系被反转"
         )
     if weights.top_n < 3:
+        # 只在直接构造 `MatchingWeights`（绕过钳制）时才可能出现；
+        # 走接口写入的值已被 `coerce_weight` 钳到 3 以上。
         warnings.append(
             f"top_n（{weights.top_n}）小于 3：领域红线 3 要求至少返回 Top-3 候选，"
             "打分时已按 3 兜底，但排序截断会先丢掉本该入选的候选"

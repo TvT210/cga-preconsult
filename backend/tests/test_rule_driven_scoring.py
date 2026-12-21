@@ -32,6 +32,7 @@ from app.services.matching import (
     base_weight,
     build_evidence,
     coerce_weight,
+    parse_weight_input,
     run_matching,
     weight_conflicts,
     weights_fingerprint,
@@ -176,10 +177,71 @@ def test_bool_weight_is_true_for_any_nonzero():
     assert coerce_weight(spec, 0.0)[0] is False
 
 
+def test_bool_weight_clamps_before_deciding_truth():
+    """负数必须钳到 0 再判真：直接 `value != 0` 会把 -1 判成 True，方向正好反了。
+
+    医生写 -1 的本意几乎一定是「关掉」，而不是「打开」。
+    """
+    spec = next(item for item in WEIGHT_SPECS if item.attr == "distinctive_weighting")
+    value, clamped = coerce_weight(spec, -1)
+    assert value is False, "-1 应钳到 0 → 关"
+    assert clamped is True
+
+    value, clamped = coerce_weight(spec, 5)
+    assert value is True
+    assert clamped is True, "越界要标记被钳制，不能装作没发生"
+
+
 def test_unparsable_value_falls_back_to_default():
     spec = next(item for item in WEIGHT_SPECS if item.attr == "core")
     assert coerce_weight(spec, "abc")[0] == 3.0
     assert coerce_weight(spec, None)[0] == 3.0
+
+
+def test_read_path_falls_back_but_write_path_rejects():
+    """读表要兜底（脏数据不能 500），写入口要拒绝（不能把输入悄悄丢掉）。
+
+    这两条口径不同是有意的：读表面对的是已经存在的脏数据，
+    写入口面对的是刚刚发生的输入错误——后者一旦兜底，
+    医生传 `"abc"` 却收到 200 和默认值，会以为改成了那个值。
+    """
+    spec = next(item for item in WEIGHT_SPECS if item.attr == "core")
+    assert coerce_weight(spec, "abc")[0] == 3.0
+    with pytest.raises(ValueError, match="必须是数值"):
+        parse_weight_input(spec, "abc")
+
+
+@pytest.mark.parametrize("bad", ["abc", None, [], {"a": 1}])
+def test_write_path_rejects_non_numeric(bad):
+    """只拒真正解析不出数值的输入。
+
+    数值字符串（`"1.0"`）仍接受：它能无歧义地解析成 1.0，不属于「输入被丢掉」。
+    拒绝它只是平白打断调用方，与本接口要防的那类静默变更无关。
+    """
+    spec = next(item for item in WEIGHT_SPECS if item.attr == "core")
+    with pytest.raises(ValueError):
+        parse_weight_input(spec, bad)
+
+
+def test_bool_weight_accepts_json_booleans():
+    """布尔项要收 JSON 的 true/false：前端开关控件传的就是这两个值。"""
+    spec = next(item for item in WEIGHT_SPECS if item.attr == "distinctive_weighting")
+    assert parse_weight_input(spec, True) == (True, False)
+    assert parse_weight_input(spec, False) == (False, False)
+
+
+def test_write_path_rejects_nan_and_inf():
+    spec = next(item for item in WEIGHT_SPECS if item.attr == "core")
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="NaN 或无穷大"):
+            parse_weight_input(spec, bad)
+
+
+def test_write_path_still_clamps_out_of_range():
+    """越界是有意的输入（想调到 999），钳到上限并告知，不该报错。"""
+    spec = next(item for item in WEIGHT_SPECS if item.attr == "core")
+    assert parse_weight_input(spec, 999) == (20.0, True)
+    assert parse_weight_input(spec, 4.0) == (4.0, False)
 
 
 def test_nan_and_inf_fall_back_to_default():
@@ -249,6 +311,38 @@ def test_idf_conflict_actually_silently_disables_weighting():
     outcome = _run(["chest_pain", "dyspnea"], weights=broken)
     for item in outcome.candidates[0]["hit_symptoms"]:
         assert item["distinctive"] == 2.0
+
+
+def test_zero_idf_cap_and_floor_is_reported():
+    """两者都为 0 时系数恒为 0，整台引擎静默关掉——而这落在各自的合法区间里。"""
+    warnings = weight_conflicts(MatchingWeights(idf_floor=0.0, idf_cap=0.0))
+    assert any("永远返回 0 分" in item for item in warnings)
+
+
+def test_zero_cap_with_positive_floor_is_reported():
+    """cap 为 0 时系数退化成常数 floor，不再区分任何症状。"""
+    warnings = weight_conflicts(MatchingWeights(idf_floor=0.5, idf_cap=0.0))
+    assert any("idf_floor" in item for item in warnings)
+
+
+def test_idf_warnings_do_not_duplicate():
+    """同一组配置只该报一条：三条分支互相排斥，否则读的人以为有三个问题。"""
+    for floor, cap in ((0.0, 0.0), (0.5, 0.0), (2.0, 0.5)):
+        warnings = [item for item in weight_conflicts(MatchingWeights(idf_floor=floor, idf_cap=cap)) if "idf" in item]
+        assert len(warnings) == 1, f"floor={floor} cap={cap} 报了 {len(warnings)} 条"
+
+
+def test_zero_idf_cap_actually_zeroes_every_score():
+    """证明告警不是多余的：这条配置下症状全部命中，匹配度却全是 0。"""
+    broken = MatchingWeights(idf_floor=0.0, idf_cap=0.0)
+    outcome = _run(["chest_pain", "dyspnea"], weights=broken)
+    assert all(item["match_score"] == 0.0 for item in outcome.candidates)
+    assert outcome.alert["level"] == "observe"
+
+
+def test_normal_idf_config_is_not_reported():
+    assert weight_conflicts(MatchingWeights(idf_floor=0.0, idf_cap=2.0)) == []
+    assert weight_conflicts(MatchingWeights(idf_floor=0.5, idf_cap=2.0)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -738,3 +832,56 @@ def test_weight_update_rejects_elder_and_staff():
 
 def test_weight_update_requires_auth():
     assert client.put("/api/v1/matching/weights/W-01", json={"value": 4.0}).status_code == 401
+
+
+def test_weight_update_rejects_non_numeric(restore_weights):
+    """传 `"abc"` 必须 400，不能静默改成默认值还返回 200。
+
+    医生看到的「值变成了 3.0」其实是他的输入被丢掉了——
+    这类静默变更正好发生在最需要留痕的地方。
+    """
+    headers = _auth(_login("admin", "admin12345"))
+    for bad in ("abc", None, [], {"a": 1}):
+        response = client.put("/api/v1/matching/weights/W-01", json={"value": bad}, headers=headers)
+        assert response.status_code == 400, f"{bad!r} 应被拒绝，实际 {response.status_code}"
+
+
+def test_weight_update_rejects_nan_and_inf(restore_weights):
+    headers = _auth(_login("admin", "admin12345"))
+    # JSON 不支持 NaN/inf，字面量会被序列化成字符串；接口按非数值拒绝，同样不会写库
+    response = client.put("/api/v1/matching/weights/W-01", json={"value": "NaN"}, headers=headers)
+    assert response.status_code == 400
+
+
+def test_rejected_weight_update_writes_nothing(restore_weights):
+    """被拒绝的写入不能留下任何痕迹——表里的值和审计都不能动。"""
+    headers = _auth(_login("admin", "admin12345"))
+    before = client.get("/api/v1/matching/thresholds", headers=headers).json()["data"]["weights"]["core"]
+
+    response = client.put("/api/v1/matching/weights/W-01", json={"value": "abc"}, headers=headers)
+    assert response.status_code == 400
+
+    after = client.get("/api/v1/matching/thresholds", headers=headers).json()["data"]["weights"]["core"]
+    assert after == before, "被拒绝的写入不该改动权重"
+
+
+def test_bool_weight_negative_is_treated_as_off(restore_weights):
+    """W-08 写 -1 必须是关：直接 `value != 0` 会把它判成开，方向正好反了。"""
+    headers = _auth(_login("admin", "admin12345"))
+    data = client.put("/api/v1/matching/weights/W-08", json={"value": -1}, headers=headers).json()["data"]
+    assert data["value"] is False
+    assert data["clamped"] is True
+
+
+def test_bool_weight_accepts_json_boolean(restore_weights):
+    headers = _auth(_login("admin", "admin12345"))
+    data = client.put("/api/v1/matching/weights/W-08", json={"value": False}, headers=headers).json()["data"]
+    assert data["value"] is False
+
+
+def test_weight_update_returns_warnings_for_broken_combo(restore_weights):
+    """写完立刻回告警：把 idf_cap 改成 0，单条合法但引擎会关掉。"""
+    headers = _auth(_login("admin", "admin12345"))
+    client.put("/api/v1/matching/weights/W-09", json={"value": 0}, headers=headers)
+    data = client.put("/api/v1/matching/weights/W-10", json={"value": 0}, headers=headers).json()["data"]
+    assert any("永远返回 0 分" in item for item in data["weight_warnings"])

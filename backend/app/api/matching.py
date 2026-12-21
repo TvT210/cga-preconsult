@@ -36,6 +36,7 @@ from app.services.matching import (
     base_weight,
     build_evidence,
     coerce_weight,
+    parse_weight_input,
     run_matching,
     weight_conflicts,
     weights_fingerprint,
@@ -517,6 +518,9 @@ def update_weight(
 
     越界值按规格钳制而不是报错：与读表时的钳制保持一致，
     免得「写进去 999 被拒」与「库里手工写了 999 读出来变 20」两套口径。
+
+    非数值则拒绝（400）：这里不能用读表那套「脏值回落默认」——
+    医生传 `"abc"` 却收到 200 和一个默认值，他会以为改成了那个值。
     """
     spec = next((item for item in WEIGHT_SPECS if item.rule_id == rule_id), None)
     if spec is None:
@@ -526,7 +530,10 @@ def update_weight(
 
     row = db.query(MatchingRule).filter(MatchingRule.key == spec.rule_key).first()
     before = row.value if row else base_weight(spec, _config_weights())
-    value, clamped = coerce_weight(spec, payload["value"])
+    try:
+        value, clamped = parse_weight_input(spec, payload["value"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     stored = float(value)
 
     if row is None:
