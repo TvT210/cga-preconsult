@@ -32,7 +32,22 @@ from app.db.models import (
     User,
 )
 from app.services.disease_library import load_disease_file
+from app.services.matching import WEIGHT_SPECS, base_weight
 from app.services.scales_store import load_scale_files
+
+
+def _config_weights() -> dict[str, float]:
+    """把 settings 上与权重同义的字段收成字典，交给 `base_weight` 决定基准值。
+
+    口径只写在 `services.matching.base_weight` 一处；这里和 `api/matching._weights`
+    都只负责喂配置值，不各自实现「有配置用配置、没配置用默认」。
+    """
+    return {
+        spec.config_attr: float(getattr(settings, spec.config_attr, 0) or 0)
+        for spec in WEIGHT_SPECS
+        if spec.config_attr
+    }
+
 
 DEFAULT_USERS = [
     ("admin", "admin12345", "系统管理员", "admin", "信息科"),
@@ -321,17 +336,33 @@ def seed_thresholds(db: Session) -> None:
 
 
 def seed_matching_rules(db: Session) -> None:
-    if db.query(MatchingRule).count() > 0:
-        return
-    for key, value, description in [
-        ("core_symptom_weight", 3.0, "核心症状权重（高于次要症状）"),
-        ("secondary_symptom_weight", 1.0, "次要症状权重"),
-        ("history_bonus", 15.0, "既往病史命中加分"),
-        ("probability_temperature", 10.0, "参考概率归一化温度"),
-        ("global_alert_threshold", 60.0, "全局提醒阈值"),
-    ]:
-        db.add(MatchingRule(key=key, value=value, description=description, updated_by="系统初始化"))
-    db.commit()
+    """按 key 补齐权重行：已有的不动，缺的才插。
+
+    原来写的是「表非空就整批跳过」，结果只要库里已有那 5 条历史键，
+    后续新增的权重 key 在**任何已存在的库**里都永远不会被播种——
+    演示库是启动时 `init_db(seed=True)` 建的，不会重建，所以新 key 永远读不到，
+    新参数永远走默认值，而默认值和表里的值恰好一样，症状是「改了没用」且不报错。
+    改成按 key 逐条判断后，新增权重项在老库上也能补齐。
+
+    只补不改：管理员在表里调过的值一律保留，不被种子覆盖。
+    """
+    existing = {row.key for row in db.query(MatchingRule).all()}
+    config_values = _config_weights()
+    added = False
+    for spec in WEIGHT_SPECS:
+        if spec.rule_key in existing:
+            continue
+        db.add(
+            MatchingRule(
+                key=spec.rule_key,
+                value=float(base_weight(spec, config_values)),
+                description=f"{spec.label}（{spec.rule_id}，合法区间 {spec.minimum}~{spec.maximum}）",
+                updated_by="系统初始化",
+            )
+        )
+        added = True
+    if added:
+        db.commit()
 
 
 def seed_report_templates(db: Session) -> None:
