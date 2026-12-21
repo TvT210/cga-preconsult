@@ -311,7 +311,7 @@ class MatchingRule(Base):
 
 
 class MatchRun(Base):
-    """匹配批次（含输入快照与阈值快照，供复盘）。"""
+    """匹配批次（含输入快照、阈值快照与权重快照，供复盘）。"""
 
     __tablename__ = "match_runs"
 
@@ -319,6 +319,14 @@ class MatchRun(Base):
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), index=True)
     input_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     thresholds: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 本次打分实际生效的权重取值。阈值一直有快照，权重直到 B-13 才补上——
+    # 缺了它，候选里的规则编号在复盘时查不到当次取值，「可解释」只剩个编号。
+    weights_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 权重指纹：两次批次指纹相同即用同一套权重，不必逐字段比对快照
+    weights_fingerprint: Mapped[str] = mapped_column(String(16), default="")
+    # 提醒等级实际走到的判定规则编号（J-08 阈值 / J-09 红旗托底 / J-10 证据不足降级）。
+    # 必须落库而不能读时重算：权重改了之后重算出来的规则与当时不是同一套。
+    decision_rules: Mapped[list] = mapped_column(JSON, default=list)
     rule_version: Mapped[str] = mapped_column(String(32), default="0.1.0-draft")
     model_version: Mapped[str] = mapped_column(String(64), default="")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
@@ -347,6 +355,8 @@ class MatchCandidate(Base):
     pattern_hits: Mapped[list] = mapped_column(JSON, default=list)
     distinctive_symptoms: Mapped[list] = mapped_column(JSON, default=list)
     shared_symptoms: Mapped[list] = mapped_column(JSON, default=list)
+    # 匹配度的加总项（症状/病史/组合/扣分各多少、分母多少、是否被 100 封顶）
+    score_breakdown: Mapped[dict] = mapped_column(JSON, default=dict)
     risk_level: Mapped[str] = mapped_column(String(16), default="observe")
     advice: Mapped[dict] = mapped_column(JSON, default=dict)
     evidence_insufficient: Mapped[bool] = mapped_column(Boolean, default=False)

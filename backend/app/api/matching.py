@@ -27,31 +27,52 @@ from app.db.models import (
 from app.services import audit
 from app.services.ai_review import review_match
 from app.services.disease_library import extract_preconsult_symptoms, list_diseases
-from app.services.matching import DISCLAIMER, MatchingWeights, build_evidence, run_matching
+from app.services.matching import (
+    DISCLAIMER,
+    ENGINE_RULE_VERSION,
+    JUDGEMENT_RULES,
+    WEIGHT_SPECS,
+    MatchingWeights,
+    base_weight,
+    build_evidence,
+    coerce_weight,
+    parse_weight_input,
+    run_matching,
+    weight_conflicts,
+    weights_fingerprint,
+)
 
-RULE_VERSION = "0.1.0-draft"
+# 保留旧名指向引擎版本：历史代码与文档里都写 RULE_VERSION。
+# 权重取值变了它不变（那看 weights_fingerprint），只有打分逻辑变了才动它。
+RULE_VERSION = ENGINE_RULE_VERSION
+
+
+def _config_weights() -> dict[str, float]:
+    return {
+        spec.config_attr: float(getattr(settings, spec.config_attr, 0) or 0)
+        for spec in WEIGHT_SPECS
+        if spec.config_attr
+    }
 
 
 def _weights(db: Session) -> MatchingWeights:
-    weights = MatchingWeights(
-        core=settings.core_symptom_weight,
-        secondary=settings.secondary_symptom_weight,
-        history_bonus=settings.history_bonus,
-        temperature=settings.probability_temperature,
-        global_threshold=settings.global_alert_threshold,
-    )
+    """从 `matching_rules` 读全部权重。
+
+    全部 `WEIGHT_SPECS` 都接表，不再只接 5 项——第一版在这里手写 if/elif，
+    `MatchingWeights` 加了 7 个字段却一个都没接上，改配置对这 7 项完全无效。
+
+    表里没有的 key 走 `base_weight` 兜底（与播种同一口径），
+    有但类型不对/越界的值按规格钳制，不让脏数据把引擎带偏。
+    """
+    config_values = _config_weights()
+    values: dict[str, float] = {spec.attr: base_weight(spec, config_values) for spec in WEIGHT_SPECS}
+    by_key = {spec.rule_key: spec for spec in WEIGHT_SPECS}
     for rule in db.query(MatchingRule).all():
-        if rule.key == "core_symptom_weight":
-            weights.core = rule.value
-        elif rule.key == "secondary_symptom_weight":
-            weights.secondary = rule.value
-        elif rule.key == "history_bonus":
-            weights.history_bonus = rule.value
-        elif rule.key == "probability_temperature":
-            weights.temperature = rule.value
-        elif rule.key == "global_alert_threshold":
-            weights.global_threshold = rule.value
-    return weights
+        spec = by_key.get(rule.key)
+        if spec is None:
+            continue  # 表里的历史键不在规格里：忽略，不让它污染新参数
+        values[spec.attr] = rule.value
+    return MatchingWeights(**{spec.attr: coerce_weight(spec, values[spec.attr])[0] for spec in WEIGHT_SPECS})
 
 
 def _thresholds(db: Session, weights: MatchingWeights) -> dict[str, float]:
@@ -189,6 +210,11 @@ def create_match_run(
             "conditions": conditions,
         },
         thresholds=outcome.thresholds,
+        # 权重快照与阈值快照同等对待：两者都是「当次打分依据」，
+        # 只存阈值不存权重，复盘时就查不到 W-01…W-12 当时的取值。
+        weights_snapshot=weights.to_dict(),
+        weights_fingerprint=outcome.weights_fingerprint,
+        decision_rules=outcome.alert.get("decision_rules", []),
         rule_version=RULE_VERSION,
         created_by=user.id,
     )
@@ -214,6 +240,7 @@ def create_match_run(
                 pattern_hits=candidate.get("pattern_hits", []),
                 distinctive_symptoms=candidate.get("distinctive_symptoms", []),
                 shared_symptoms=candidate.get("shared_symptoms", []),
+                score_breakdown=candidate.get("score_breakdown", {}),
                 risk_level=candidate.get("risk_level", "observe"),
                 advice=candidate.get("advice", {}),
                 evidence_insufficient=candidate.get("evidence_insufficient", False),
@@ -309,6 +336,10 @@ def _run_payload(db: Session, run: MatchRun) -> dict:
         "created_at": run.created_at.isoformat(),
         "rule_version": run.rule_version,
         "thresholds": run.thresholds,
+        # 权重快照与指纹读落库的值，不读当前权重表：复盘历史批次必须看当次取值
+        "weights": run.weights_snapshot or {},
+        "weights_fingerprint": run.weights_fingerprint or "",
+        "decision_rules": run.decision_rules or [],
         "candidates": [
             {
                 "rank": row.rank,
@@ -325,6 +356,7 @@ def _run_payload(db: Session, run: MatchRun) -> dict:
                 "pattern_hits": row.pattern_hits,
                 "distinctive_symptoms": row.distinctive_symptoms,
                 "shared_symptoms": row.shared_symptoms,
+                "score_breakdown": row.score_breakdown or {},
                 "risk_level": row.risk_level,
                 "advice": row.advice,
                 "evidence_insufficient": row.evidence_insufficient,
@@ -360,6 +392,7 @@ def list_match_runs(
             "patient_id": row.patient_id,
             "created_at": row.created_at.isoformat(),
             "rule_version": row.rule_version,
+            "weights_fingerprint": row.weights_fingerprint or "",
         }
         for row in rows
     ]
@@ -420,6 +453,28 @@ def get_ai_review(
     }
 
 
+def _rule_catalog() -> dict:
+    """规则目录：把编号翻译成人话。
+
+    候选里的 `rule_ids` 只有编号，没有目录就只是一串读不懂的字符串——
+    前端要展示「这一分按哪条规则来的」，报告要写「依据哪几条」，都得来这里查。
+    """
+    return {
+        "weights": [
+            {
+                "rule_id": spec.rule_id,
+                "key": spec.rule_key,
+                "label": spec.label,
+                "kind": spec.kind,
+                "minimum": spec.minimum,
+                "maximum": spec.maximum,
+            }
+            for spec in WEIGHT_SPECS
+        ],
+        "judgements": [{"rule_id": key, "label": label} for key, label in JUDGEMENT_RULES.items()],
+    }
+
+
 @router.get("/matching/thresholds")
 def list_thresholds(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     weights = _weights(db)
@@ -440,6 +495,81 @@ def list_thresholds(user: User = Depends(get_current_user), db: Session = Depend
             for row in rows
         ],
         "weights": weights.to_dict(),
+        "weights_fingerprint": weights_fingerprint(weights),
+        # 交叉校验告警：单条合法但组合失效的配置（如 idf_floor > idf_cap）。
+        # 只给告警不拦写入——是否真要这么配由医师判断，但不能让失效静默发生。
+        "weight_warnings": weight_conflicts(weights),
+        "rules": _rule_catalog(),
+    }
+
+
+@router.put("/matching/weights/{rule_id}")
+def update_weight(
+    rule_id: str,
+    payload: dict,
+    user: User = Depends(require_roles(ROLE_ADMIN, ROLE_DOCTOR)),
+    db: Session = Depends(get_db),
+):
+    """按规则编号改一条权重，写审计。
+
+    为什么要有写接口：权重此前只能直接改表，改动**不留痕**。
+    红线 5 要求阈值「可配置、可审计、变更留痕」，权重与阈值是同一类东西——
+    都直接决定提醒等级，不该一个留痕一个不留。
+
+    越界值按规格钳制而不是报错：与读表时的钳制保持一致，
+    免得「写进去 999 被拒」与「库里手工写了 999 读出来变 20」两套口径。
+
+    非数值则拒绝（400）：这里不能用读表那套「脏值回落默认」——
+    医生传 `"abc"` 却收到 200 和一个默认值，他会以为改成了那个值。
+    """
+    spec = next((item for item in WEIGHT_SPECS if item.rule_id == rule_id), None)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="规则编号不存在")
+    if "value" not in payload:
+        raise HTTPException(status_code=400, detail="缺少 value")
+
+    row = db.query(MatchingRule).filter(MatchingRule.key == spec.rule_key).first()
+    before = row.value if row else base_weight(spec, _config_weights())
+    try:
+        value, clamped = parse_weight_input(spec, payload["value"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    stored = float(value)
+
+    if row is None:
+        row = MatchingRule(key=spec.rule_key, description=spec.label, updated_by="")
+        db.add(row)
+    row.value = stored
+    row.updated_by = user.full_name or user.username
+    if payload.get("comment"):
+        row.description = f"{spec.label}（{spec.rule_id}，合法区间 {spec.minimum}~{spec.maximum}）｜{payload['comment']}"
+    db.commit()
+
+    weights = _weights(db)
+    audit.record(
+        db,
+        user,
+        "update_weight",
+        "matching_rule",
+        rule_id,
+        {
+            "key": spec.rule_key,
+            "from": before,
+            "to": stored,
+            "requested": payload["value"],
+            "clamped": clamped,
+            "comment": payload.get("comment", ""),
+            "fingerprint": weights_fingerprint(weights),
+        },
+    )
+    db.commit()
+    return {
+        "rule_id": spec.rule_id,
+        "key": spec.rule_key,
+        "value": value,
+        "clamped": clamped,
+        "weights_fingerprint": weights_fingerprint(weights),
+        "weight_warnings": weight_conflicts(weights),
     }
 
 
