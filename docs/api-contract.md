@@ -751,33 +751,47 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 返回该病种完整定义：`code,name,aliases,system,risk_level,review_status,symptoms[],atypical_presentations[],differentials[],scale_links[],advice{department,urgency,text},source,review_note`。
 `symptoms[]` 元素：`{ code, weight: "core"|"secondary" }`；`differentials[]`：`{ vs_code, features[], points, reason }`。
 
-### POST `/matching/run` ✅
+### POST `/matching/run` ✅ ｜ CA-20261221-01（B-13）
 ```json
 { "patient_id": 2 }
 ```
 响应 `data`：
 ```json
-{ "id": 1, "patient_id": 2, "created_at": "…", "rule_version": "0.1.0-draft",
+{ "id": 1, "patient_id": 2, "created_at": "…", "rule_version": "0.2.0",
   "thresholds": { "global": 60.0, "I21": 55.0 },
+  "weights": { "core": 3.0, "secondary": 1.0, "…": "…" },
+  "weights_fingerprint": "1f88ced78b0d",
+  "decision_rules": ["J-08", "J-10", "W-12"],
   "candidates": [ { "rank": 1, "disease_code": "I21", "disease_name": "急性心肌梗死",
                     "match_score": 75.0, "ref_probability": 27.09,
-                    "hit_symptoms": [ { "code": "history:I21", "term": "既往病史：2 型糖尿病", "weight": "history" },
+                    "hit_symptoms": [ { "code": "history:I21", "term": "既往病史：2 型糖尿病", "weight": "history",
+                                        "rule_ids": ["J-03", "W-03"], "rule_note": "既往病史命中，按 W-03 加 15.0 分" },
                                       { "code": "chest_pain", "term": "胸痛胸闷", "weight": "core",
-                                        "points": 4.8, "distinctive": 1.6, "shared_with": [] } ],
+                                        "points": 4.8, "distinctive": 1.6, "shared_with": [],
+                                        "rule_ids": ["J-01", "J-02", "W-01", "W-09", "W-10"],
+                                        "rule_note": "W-01 基准 3.0 × 区分度系数 1.6 = 4.8" } ],
                     "pattern_hits": [ { "code": "pattern:I21:3", "term": "胸痛 + 气促 + 心悸同时出现…",
                                         "weight": "pattern", "points": 3.0,
-                                        "symptoms": ["chest_pain", "dyspnea", "palpitations"] } ],
+                                        "symptoms": ["chest_pain", "dyspnea", "palpitations"],
+                                        "rule_ids": ["J-07", "W-11"] } ],
                     "distinctive_symptoms": [ { "code": "chest_pain", "term": "胸痛胸闷", "weight": "core",
                                                 "distinctive": 1.6, "note": "仅本候选命中，是支持本病的关键线索" } ],
                     "shared_symptoms": [ { "code": "fatigue", "term": "乏力疲劳",
                                            "shared_with": ["A41", "J18"],
                                            "note": "该症状在 3 个候选中同时出现，区分度低" } ],
                     "missing_symptoms": [ { "code": "polyuria", "term": "多尿", "weight": "core" } ],
-                    "excluded_reasons": [ { "vs_code": "I10", "reason": "…", "points": -8 } ],
+                    "excluded_reasons": [ { "vs_code": "I10", "reason": "…", "points": -8,
+                                            "rule_ids": ["J-04"], "rule_note": "疾病库条目自带扣分值，不走权重表" } ],
                     "red_flags": [ { "code": "chest_pain", "term": "持续胸痛或胸部压榨感", "note": "超过 20 分钟不缓解需呼叫 120" } ],
                     "protective_signs": [ { "code": "fever", "term": "发热", "note": "单纯发热不支持急性心肌梗死" } ],
                     "risk_factor_hits": [ { "factor": "吸烟", "detail": "动脉粥样硬化基础" } ],
                     "risk_factors": [ { "factor": "2 型糖尿病", "detail": "神经病变使胸痛感受迟钝" } ],
+                    "score_breakdown": { "symptom_points": 4.8, "history_points": 15.0,
+                                         "penalty_points": -6.0, "pattern_points": 0.0,
+                                         "raw_score": 13.8, "max_possible": 18.4, "match_score": 75.0,
+                                         "clamped": false,
+                                         "formula": "匹配度 = (症状得分 + 病史加分 + 组合加分 + 扣分) ÷ 症状满分 × 100，上限 100",
+                                         "note": "分母只含症状项，不含既往病史与症状组合加分；…" },
                     "risk_level": "immediate",
                     "advice": { "department": "心血管内科 / 急诊", "urgency": "立即就医", "text": "…" },
                     "evidence_insufficient": false } ],
@@ -800,18 +814,60 @@ PUT 支持部分字段更新；`birth_date` 传 `YYYY-MM-DD`。
 - `shared_symptoms` = **多个候选同时命中**的症状，附 `shared_with`（还有哪些候选命中）与区分度提示
 - `pattern_hits` = 命中的**症状组合**（医生初诊看的是组合）；组合内症状全部命中时额外加分
 
+**可解释字段**（CA-20261221-01）：
+- `rule_ids` = 该项实际用到的规则编号，判定规则 `J-xx` 在前、取值来源 `W-xx` 在后；
+  按 `GET /matching/thresholds` 的 `rules` 目录翻译成文案。**只列真正生效的规则**——
+  区分度加权关闭时不出现 `J-02`，组合加分走疾病库自带值时不出现 `W-11`，
+  疾病库自带的鉴别扣分不出现任何 `W-xx`（它不走权重表）。
+- `rule_note` = 该项的算式或依据说明，可直接展示。
+- `score_breakdown` = 匹配度的加总项。`clamped=true` 表示分子超过分母、匹配度被 100 截断；
+  **分母只含症状项**，不含既往病史与症状组合加分，所以这两项命中时分子可超分母，
+  此时各分项之和大于 100 属正常，不是算错。
+- `decision_rules` = 本次提醒等级实际走到的判定规则（`J-08` 阈值 / `J-09` 红旗托底 / `J-10` 证据不足降级）。
+  「判定为未达阈值」也会记 `J-08`；红旗托底压过降级时 `J-09` 与 `J-10` **同时出现**——
+  后者说明「本来要降级、被红旗拦住了」。
+- `weights` / `weights_fingerprint` 是**当次批次的快照**，读历史批次时不会随当前权重表变化。
+  `rule_version` 只跟打分逻辑走，权重改了它不变，要判断两批次是否同一套权重看指纹。
+
 ### GET `/matching/runs?patient_id=` ✅ → 裸数组（最多 50 条）
 ### GET `/matching/runs/{run_id}` ✅ → 同 POST 响应结构
 
-### GET `/matching/thresholds` ✅
+### GET `/matching/thresholds` ✅ ｜ CA-20261221-01（B-13）
 ```json
 { "thresholds": [ { "id": 1, "scope": "global|disease", "disease_code": "I21", "threshold": 55.0,
                     "level": "immediate", "review_status": "…", "updated_by": "系统初始化",
                     "updated_at": "…", "comment": "…" } ],
   "weights": { "core": 3.0, "secondary": 1.0, "history_bonus": 15.0, "protective_penalty": 2.0,
-               "temperature": 10.0, "global_threshold": 60.0,
-               "distinctive_weighting": true, "idf_floor": 0.5, "idf_cap": 2.0, "pattern_bonus": 3.0 } }
+               "temperature": 10.0, "global_threshold": 60.0, "top_n": 5,
+               "distinctive_weighting": true, "idf_floor": 0.5, "idf_cap": 2.0, "pattern_bonus": 3.0,
+               "min_core_hits": 2 },
+  "weights_fingerprint": "1f88ced78b0d",
+  "weight_warnings": [],
+  "rules": { "weights": [ { "rule_id": "W-01", "key": "core_symptom_weight", "label": "核心症状权重",
+                           "kind": "float", "minimum": 0.0, "maximum": 20.0 } ],
+             "judgements": [ { "rule_id": "J-01", "label": "症状命中加权" } ] } }
 ```
+- `weights` 现在覆盖**全部 12 项**（此前只有 5 项接了 `matching_rules` 表，其余 7 项改表无效）。
+  新增 `top_n`（原 `to_dict()` 漏了它）与 `min_core_hits`（原为模块常量 `MIN_CORE_HITS_FOR_ALERT`）。
+- `weights_fingerprint`：生效权重的指纹，两次批次指纹相同即用同一套权重。
+  **`rule_version` 不随权重变化**——它只跟打分逻辑走，权重变了要看指纹。
+- `weight_warnings`：交叉校验告警，**只告警不拦写入**。单条合法但组合失效的配置会出现在这里，
+  如 `idf_floor > idf_cap`（区分度系数恒等于下限，加权等于整体关闭）、`core < secondary`、`top_n < 3`。
+- `rules` 是规则目录：候选里的 `rule_ids` 靠它翻译成人话。
+
+### PUT `/matching/weights/{rule_id}` ✅（doctor/admin）｜ CA-20261221-01（B-13）
+```json
+{ "value": 4.0, "comment": "核心症状权重上调" }
+```
+响应 `data`：
+```json
+{ "rule_id": "W-01", "key": "core_symptom_weight", "value": 4.0, "clamped": false,
+  "weights_fingerprint": "3c1a…", "weight_warnings": [] }
+```
+- 权重此前只能直接改表，**改动不留痕**。红线 5 要求阈值「可配置、可审计、变更留痕」，
+  权重与阈值都直接决定提醒等级，本接口把它补齐：每次变更写 `action=update_weight` 审计。
+- 越界值**按规格钳制**而非报错（`clamped: true` 标记），与读表时的钳制同一口径。
+- `rule_id` 不存在 → 404；缺 `value` → 400；`elder` / `staff` → 403；未登录 → 401。
 
 ### POST `/matching/runs/{run_id}/ai-review` ✅（staff+）
 **AI 语义复核**：在规则引擎给出的候选之上做**语义消歧**，只给**建议**，不修改任何结论。
